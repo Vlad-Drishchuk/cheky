@@ -85,7 +85,56 @@ let us = paper(["OFFICE DEPOT", "Store 2231", "1200 Main Street, Austin TX", "Te
 check("ticket: paid, not travel date", d(["АТ 'УКРЗАЛІЗНИЦЯ' #ЖЖ2", "ПІДСТАВОЮ ДЛЯ ПРОЇЗДУ 2026.09.30", "Дата/час відпр. 04.10.2026 17:04", "Дата/час приб. 04.10.2026 22:14"]), "09/30/2026")
 check("ticket supplier", s(["АТ 'УКРЗАЛІЗНИЦЯ' #ЖЖ2-А1-0556139-3009"]), "АТ 'УКРЗАЛІЗНИЦЯ'")
 check("nested quotes", s(["ТОВАРИСТВО З ОБМЕЖЕНОЮ ВІДПОВІДАЛЬНІСТЮ \"ТОРГОВИЙ ДІМ \"СИСТЕМИ ТЕХНІЧНОЇ", "Постачальник: БЕЗПЕКИ\""]), "ТОВ \"ТОРГОВИЙ ДІМ \"СИСТЕМИ ТЕХНІЧНОЇ БЕЗПЕКИ\"")
-check("bank payment: recipient", s(["АТ «УНІВЕРСАЛ БАНК»", "Платник ФОП", "Імʼя Іваненко Іван", "Отримувач", "Назва ГУ ДПС у м. Києві", "Код 37941997"]), "ГУ ДПС у м. Києві")
+let bank = ["АТ «УНІВЕРСАЛ БАНК»", "monobank Телефон: 0 800 205 205", "Адреса: 04080, м.Київ, вул. Оленівська, 23", "Квитанція від 11.12.2026", "Відправник", "Імʼя Іваненко Іван Іванович", "Платіжний інструмент UA113220010000026200000000001,", "Одержувач"]
+func pay(_ card: String, _ name: String? = nil) -> [String] { bank + (name.map { ["Імʼя " + $0] } ?? []) + ["Банк одержувач ПриватБанк", "Платіжний інструмент " + card, "Деталі транзакції", "Сума (грн) 3 000.00", "Дата і час операції 11.12.2026 15:49"] }
+check("bank payment: recipient", s(pay("4000000000000001", "Марія К.")) + "|" + s(pay("4000000000000001")) + "|" + s(["Платник ФОП", "Імʼя Іваненко Іван", "Отримувач", "Назва ГУ ДПС у м. Києві", "Код 37941997"]), "Марія К|-|ГУ ДПС у м. Києві")
+do {
+    let l = Learner(url: nil)
+    func save(_ r: [String], _ n: String) { let x = Parser.parse(r, learner: l, now: now); l.learnShop(keys: x.keys, header: x.header, name: n, dayFirst: nil) }
+    save(pay("4000000000000001"), "Rent - A"); save(pay("4000000000000002"), "Rent - B"); save(pay("4000000000000003", "Марія К."), "Kovalenko Mariia")
+    check("payments told apart by recipient", ["1", "2", "3", "4"].map { Parser.parse(pay("400000000000000" + $0), learner: l, now: now).supplier }.joined(separator: "|"), "Rent - A|Rent - B|Kovalenko Mariia|")
+    check("same person, new card", Parser.parse(pay("4000000000000009", "Марія К."), learner: l, now: now).supplier, "Kovalenko Mariia")
+    check("masked card is the same card", Parser.parse(pay("400000******0002"), learner: l, now: now).supplier, "Rent - B")
+    save(pay("4000000000000001"), "Rent - C")
+    check("later correction wins", Parser.parse(pay("4000000000000001"), learner: l, now: now).supplier, "Rent - C")
+    check("card number is not stored", Parser.keys(pay("4000000000000001"), qr: []).joined().contains("4000000000000001") ? "stored" : "no", "no")
+}
+for (ua, en) in [
+    ("КОВАЛЬ ДАРІЯ ВОЛОДИМИРІВНА", "PE \"KOVAL DARIIa\""), ("ФІЗИЧНА ОСОБА-підприємець КОВАЛЬ ІВАН СЕРГІЙОВИЧ", "PE \"KOVAL IVAN\""),
+    ("ТОВ \"ТОРГОВИЙ ДІМ \"СИСТЕМИ ТЕХНІЧНОЇ БЕЗПЕКИ\"", "TOV TORHOVYI DIM \"SYSTEMY TEKhNIChNOI BEZPEKY\""),
+    ("АТ 'УКРЗАЛІЗНИЦЯ'", "AT \"UKRZALIZNYTsIa\""), ("ТОВ \"Провайдер Бест\"", "TOV \"Provaider Best\""), ("ТОВ \"ГЛУСКО РІТЕЙЛ\"", "TOV \"HLUSKO RITEIL\""),
+    ("ТОВ «ОРВЕЛАН ПЛЮС»", "TOV \"ORVELAN PLIuS\""), ("ФОП Мельник Оксана Петрівна", "PE \"Melnyk Oksana\""), ("ФОП ДЯЧЮК ОЛЕНА ІВАНІВНА", "PE \"DIaChIuK OLENA\""),
+    ("ГУК у Зап.обл/ТГ", "State Tax Service of Ukraine"), ("Єва Згурська Яна", "Yeva Zghurska Yana"), ("Дем'ян", "Demian"), ("Club room rent - A", "Club room rent - A"),
+] { check("latin " + en, Latin.name(ua), en) }
+check("latin while typing", "ЗГУРСЬКА Я".reduce("") { Latin.letters($0 + String($1)) }, "ZGhURSKA Ya")
+func t(_ r: [String]) -> String { Parser.total(r).map { $0.amount + ($0.uncertain ? "?" : "") } ?? "-" }
+check("date: short month", d(["Переказ", "24 груд. 2026 р."].dropLast(0).map { $0.replacingOccurrences(of: "24 груд", with: "10 вер") }), "09/10/2026")
+check("date: month in latin twins", d(["Чек переказу", "29 cepn. 2025 p. 13:00:15"]), "08/29/2025")
+check("date: 15-Sep-25", d(["Рахунок на оплату", "ДАТА: 15-Sep-25"]), "09/15/2025")
+check("date: not the promo period", d(["НОВУС", "04.09.2025 - 17.09.2025 1+1 Яготин", "11.09.2025 14:48:00"]), "09/11/2025")
+check("date: not delivery deadline", d(["ДАТА ОФОРМЛЕННЯ СР 05.02.2025", "ЧТ 06.02.2025 ДО 18:00", "05.02.2025 13:47:52"]), "02/05/2025")
+check("nova poshta via NovaPay", Latin.name(s(["Чек переказу коштів", "Переказ коштів за послуги ТОВ \"Нова", "пошта\" за ЕН"])), "TOV \"Nova poshta\"")
+check("no address after name", Latin.name("ТОВ \"Петрол Контракт\", АЗС з магазином"), "TOV \"Petrol Kontrakt\"")
+check("date: not the licence", d(["Квитанція", "ліц. від 27.04.2023 р.", "ідент. 27.04.2023 10:00", "Сплачено 23.02.2026"]), "02/23/2026")
+check("goods codes are not shop keys", Parser.keys(["ROSS", "400304609891 X COLUMBIA 6PK BLK $8.99R"], qr: []).joined(), "")
+check("buyer is not the supplier", s(["Bolt Рахунок", "Покупець:", "Oleg Example"]), "-")
+check("sum: plain", t(["СУМА 3869,57 ГРН", "ДО СПЛАТИ 3869,57 ГРН", "ПДВ А 20,00% 644,93"]), "3869.57")
+check("sum: next row", t(["БЕЗГОТІВКОВА", "Онлайн-замовлення", "115.00 грн", "Сума", "ПДВ_А А = 20.00% 115.00"]), "115.00")
+check("sum: VAT below is not the sum", t(["115.00 грн", "VISA", "Сума", "ПДВ_А А = 20.00% 115.00", "19.17"]), "115.00")
+check("sum: printed above", t(["1120.92", "186.82", "СУМА", "ПДВ А = 20.00% 1120.92 грн"]), "1120.92")
+check("sum: bank, letter for 3", t(["Сума (грн) З 000.00", "Комісія (грн) 0.00"]), "3000.00")
+check("sum: with VAT", t(["Разом: 2 165,83", "Сума ПДВ: 433,17", "Усього з ПДВ: 2 599,00", "Всього найменувань 1, на суму 2 599,00 грн."]), "2599.00")
+check("sum: ticket", t(["ВАРТ=347.18ГРН(КВ.43.60+ПЛ.124.88+ПДВ.57.86)"]), "347.18")
+check("sum: disagreement is flagged", t(["Безготівкова 1225.00 ГРН", "СУМА 1226.00 ГРН"]), "1226.00?")
+check("sum: none", t(["ТОВ \"А\"", "19.12.2026 10:00"]), "-")
+check("report row", Report.row(now, "TOV \"Silpo Food\"", "club\nsnacks"), "12/23/26\tTOV \"Silpo Food\"\tclub snacks\tY")
+do {
+    let l = Learner(url: nil); l.learnShop(keys: ["11111111"], header: [], name: "A", dayFirst: nil, purpose: "Club room rent")
+    l.learnShop(keys: ["11111111"], header: [], name: "A", dayFirst: nil)
+    check("remembers purpose", Parser.parse(["ЄДРПОУ 11111111"], learner: l, now: now).purpose, "Club room rent")
+}
+check("file title", Naming.title(now, "Rent: A/B\n"), "12/23/26 Rent- A/B")
+check("file title without supplier", Naming.title(now, ""), "12/23/26")
 check("keys skip goods, bank, phone", Parser.keys(["ТОВ \"Б\"", "ЄДРПОУ 44222116", "Код: 14282829", "КОД УКТЗЕД 2710124501", "тел 380636878069", "ФН 3001262052"], qr: []).joined(separator: ","), "44222116,3001262052")
 do {
     let l = Learner(url: nil)
@@ -93,7 +142,7 @@ do {
     l.learnShop(keys: ["22222222", "99999999"], header: [], name: "Б", dayFirst: nil)
     check("shared number proves nothing", [["11111111"], ["22222222", "99999999"], ["33333333", "99999999"]].map { l.recall(keys: $0, header: [])?.name ?? "-" }.joined(), "АБ-")
     let b = Learner(url: nil, seed: URL(fileURLWithPath: "Sources/seed.json"))
-    check("knows chains at install", ["304872104175", "324902426531", "31316718"].map { b.recall(keys: [$0], header: [])?.name ?? "-" }.joined(separator: "|"), "ТОВ \"АТБ-маркет\"|ТОВ \"Епіцентр К\"|ТОВ \"Нова пошта\"")
+    check("knows chains at install", ["304872104175", "324902426531", "31316718"].map { b.recall(keys: [$0], header: [])?.name ?? "-" }.joined(separator: "|"), "ТОВ \"АТБ-маркет\"|TOV \"Epitsentr\"|ТОВ \"Нова пошта\"")
     b.learnShop(keys: ["304872104175"], header: [], name: "АТБ", dayFirst: nil)
     check("own name beats built-in", b.recall(keys: ["304872104175"], header: [])?.name ?? "-", "АТБ")
 }
@@ -106,7 +155,7 @@ do {
     l.learnShop(keys: Parser.keys(rows, qr: []), header: rows, name: "Рошен", dayFirst: nil)
     let again = Learner(url: file) // з диска
     let r = Parser.parse(["R0SHEN", "ПН 228739626184"], learner: again, now: now)
-    check("learns supplier, tolerates one wrong digit", r.supplier, "Рошен")
+    check("learns supplier, tolerates one wrong digit", r.supplier, "Roshen")
     check("unknown shop untouched", Parser.parse(["NOVUS", "ПН 111122223333"], learner: again, now: now).supplier, "NOVUS")
 
     let two = ["Замовлення 01.12.2026 10:00", "Відвантажено 04.12.2026"]
@@ -136,10 +185,10 @@ func run(_ name: String, _ url: URL, _ want: [String], _ l: Learner = fresh) {
     for (i, s) in scans.enumerated() { try! s.jpeg.write(to: out.appendingPathComponent("crop-\(name)-\(i).jpg")) }
 }
 let wood: (CGFloat, CGFloat, CGFloat) = (0.33, 0.22, 0.15), grey: (CGFloat, CGFloat, CGFloat) = (0.42, 0.44, 0.47)
-run("tilted", scene("tilted", [(silpo, [P(820, 3500), P(2250, 3340), P(2130, 1050), P(560, 1220)])], bg: wood), ["ТОВ \"СІЛЬПО-ФУД\" 12/19/2026"])
-run("two", scene("two", [(atb, [P(230, 3300), P(1380, 3380), P(1420, 1400), P(200, 1380)]), (fop, [P(1660, 3450), P(2800, 3350), P(2780, 1420), P(1640, 1460)])], bg: grey), ["ТОВ \"АТБ-МАРКЕТ\" 12/05/2026", "ФОП Коваленко О. І 12/21/2026"])
+run("tilted", scene("tilted", [(silpo, [P(820, 3500), P(2250, 3340), P(2130, 1050), P(560, 1220)])], bg: wood), ["TOV \"SILPO-FUD\" 12/19/2026"])
+run("two", scene("two", [(atb, [P(230, 3300), P(1380, 3380), P(1420, 1400), P(200, 1380)]), (fop, [P(1660, 3450), P(2800, 3350), P(2780, 1420), P(1640, 1460)])], bg: grey), ["TOV \"ATB-MARKET\" 12/05/2026", "PE \"Kovalenko O. I\" 12/21/2026"])
 run("sideways", scene("sideways", [(us, [P(2700, 2900), P(2650, 1200), P(300, 1250), P(330, 2850)])], bg: grey), ["OFFICE DEPOT 11/28/2026"])
-run("upsidedown", scene("upsidedown", [(fop, [P(2250, 900), P(800, 940), P(760, 3300), P(2230, 3280)])], bg: wood), ["ФОП Коваленко О. І 12/21/2026"])
+run("upsidedown", scene("upsidedown", [(fop, [P(2250, 900), P(800, 940), P(760, 3300), P(2230, 3280)])], bg: wood), ["PE \"Kovalenko O. I\" 12/21/2026"])
 
 // PDF і назви
 let dir = out.appendingPathComponent("pdf-\(UUID().uuidString)"); try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -170,13 +219,13 @@ func write(_ name: String, _ images: [CGImage]) -> URL {
     try! Imaging.pdf(images.map { Scan(jpeg: try! Imaging.jpeg($0), preview: NSImage(), turns: 0, words: [], rows: [], codes: [], reading: Reading()) }, title: "t").write(to: u)
     return u
 }
-check("two receipts in one pdf stay separate", groupsOf(write("two.pdf", [atb, fop])), "1p ТОВ \"АТБ-МАРКЕТ\" 12/05/2026 | 1p ФОП Коваленко О. І 12/21/2026")
+check("two receipts in one pdf stay separate", groupsOf(write("two.pdf", [atb, fop])), "1p TOV \"ATB-MARKET\" 12/05/2026 | 1p PE \"Kovalenko O. I\" 12/21/2026")
 let top = paper(["ТОВ \"СІЛЬПО-ФУД\"", "Магазин Сільпо", "м. Київ, вул. Хрещатик, 12", "ПН 407201926538"] + goods), tail = paper(["ФН ПРРО 4001127066", "ЧЕК № 123", "ЧАС 11:45:32 19.10.2026", "ФІСКАЛЬНИЙ ЧЕК"])
-check("one receipt on two pages is joined", groupsOf(write("long.pdf", [top, tail])), "2p ТОВ \"СІЛЬПО-ФУД\" 10/19/2026")
+check("one receipt on two pages is joined", groupsOf(write("long.pdf", [top, tail])), "2p TOV \"SILPO-FUD\" 10/19/2026")
 let both = try! Imaging.receipts(in: write("again.pdf", [top, tail]), learner: fresh)[0].map { $0.scan! }
 check("joined pdf keeps pages", "\(PDFDocument(data: try! Imaging.pdf(both, title: "t"))!.pageCount)", "2")
 if CommandLine.arguments.count > 3 {
-    for (f, w) in zip(CommandLine.arguments[3...], ["2p ТОВ \"Сільпо-Фуд\" 10/19/2026", "2p ТОВ \"Сільпо-Фуд\" 12/17/2026"]) { check("real pdf", groupsOf(URL(fileURLWithPath: f)).replacingOccurrences(of: "ФУд", with: "Фуд"), w) }
+    for (f, w) in zip(CommandLine.arguments[3...], ["2p TOV \"Silpo-Fud\" 10/19/2026", "2p TOV \"Silpo-Fud\" 12/17/2026"]) { check("real pdf", groupsOf(URL(fileURLWithPath: f)).replacingOccurrences(of: "FUd", with: "Fud"), w) }
 }
 
 // Справжні чеки (не входять у проєкт): другий аргумент — папка з 1.jpg… і expected.json

@@ -7,7 +7,7 @@ import CoreGraphics
 ///  • постачальник — пам'ять: податковий номер / шапка чека → назва, яку ти підтвердив.
 final class Learner {
     struct Example: Codable { var x: [[Double]]; var best: Int }
-    struct Shop: Codable { var keys: [String]; var header: [String]; var name: String; var dayFirst: Bool? }
+    struct Shop: Codable { var keys: [String]; var header: [String]; var name: String; var dayFirst: Bool?; var purpose: String? }
     struct State: Codable {
         var cropW = Learner.cropStart
         var dateW = Learner.dateStart
@@ -146,15 +146,16 @@ final class Learner {
         }
     }
 
-    func learnShop(keys: [String], header: [String], name: String, dayFirst: Bool?) {
+    func learnShop(keys: [String], header: [String], name: String, dayFirst: Bool?, purpose: String = "") {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !(keys.isEmpty && header.isEmpty) else { return }
         locked {
-            var shop = Shop(keys: keys, header: header, name: name, dayFirst: dayFirst)
+            var shop = Shop(keys: keys, header: header, name: name, dayFirst: dayFirst, purpose: purpose.isEmpty ? nil : purpose)
             state.shops.removeAll { s in
                 let shared = s.keys.filter { k in keys.contains { Self.sameKey(k, $0) } }.count
                 let samePrimary = zip(s.keys.prefix(1), keys.prefix(1)).contains { Self.sameKey($0, $1) }
                 guard samePrimary || shared >= 2 else { return false }
-                if s.name == name { shop.keys += s.keys.filter { !shop.keys.contains($0) }; shop.dayFirst = dayFirst ?? s.dayFirst }
+                if s.name == name { shop.keys += s.keys.filter { !shop.keys.contains($0) }; shop.dayFirst = dayFirst ?? s.dayFirst; shop.purpose = shop.purpose ?? s.purpose }
                 return true
             }
             state.shops = Array((state.shops + [shop]).suffix(2000))
@@ -165,6 +166,7 @@ final class Learner {
     /// Одна хибно прочитана цифра в 12-значному номері не заважає впізнати магазин.
     static func sameKey(_ a: String, _ b: String) -> Bool {
         if a == b { return true }
+        guard a.allSatisfy(\.isNumber), b.allSatisfy(\.isNumber) else { return false }
         // Код ЄДРПОУ (8 цифр) і податковий номер (12) однієї фірми мають спільні перші 7 цифр.
         if min(a.count, b.count) == 8, max(a.count, b.count) == 12 { return a.prefix(7) == b.prefix(7) }
         return a.count == 12 && b.count == 12 && zip(a, b).filter { $0 != $1 }.count == 1

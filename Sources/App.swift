@@ -48,11 +48,12 @@ struct Solid: ButtonStyle {
     }
 }
 struct Quiet: ButtonStyle {
+    var fill = Color.sheet
     @Environment(\.isEnabled) var on
     func makeBody(configuration c: Configuration) -> some View {
         c.label.font(.system(size: 13, weight: .medium)).foregroundStyle(Color.ink)
             .padding(.horizontal, 12).frame(height: 30)
-            .background(Color.sheet.opacity(c.isPressed ? 0.6 : 1), in: RoundedRectangle(cornerRadius: 7))
+            .background(fill.opacity(c.isPressed ? 0.6 : 1), in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle()).opacity(on ? 1 : 0.4)
     }
 }
@@ -82,10 +83,13 @@ struct ChekyApp: App {
             }
             CommandGroup(replacing: .saveItem) {
                 Button("Зберегти всі PDF") { store.save(store.unsaved) }.keyboardShortcut("s").disabled(store.unsaved.isEmpty)
-                Button("Змінити папку…") { store.chooseFolder() }
+                Button("Змінити папку для PDF…") { store.chooseFolder() }
             }
             CommandMenu("Чек") {
-                Button("Копіювати постачальника") { store.copySupplier(store.selection) }.keyboardShortcut("c", modifiers: [.command, .shift])
+                Button("Копіювати постачальника") { if let i = store.selected { store.copy(i.supplier, as: "supplier") } }.keyboardShortcut("c", modifiers: [.command, .shift])
+                Button("Копіювати рядок для звіту") { if let i = store.selected { store.copyReport([i], as: "row") } }.keyboardShortcut("d").disabled(store.selected?.date == nil)
+                Button("Копіювати всі рядки для звіту") { store.copyReport(store.reportItems, as: "all") }.keyboardShortcut("d", modifiers: [.command, .shift]).disabled(store.reportItems.isEmpty)
+                Divider()
                 Button("Поправити обрізку") { store.editingCrop = true }.keyboardShortcut("e").disabled(store.selected?.phase != .ready)
                 Button("Повернути") { if let i = store.selection { store.rotate(i) } }.keyboardShortcut("r").disabled(store.selected?.part.scan == nil)
                 Divider()
@@ -194,14 +198,17 @@ struct Sidebar: View {
                 }
                 Button(store.unsaved.isEmpty ? "Усе збережено" : "Зберегти всі PDF (\(store.unsaved.count))") { store.save(store.unsaved) }
                     .buttonStyle(Solid()).disabled(store.unsaved.isEmpty)
-                HStack {
-                    Button { store.openPanel() } label: { Label("Додати фото", systemImage: "plus") }
-                    Spacer()
+                Button { store.openPanel() } label: { Label("Додати фото", systemImage: "plus").frame(maxWidth: .infinity) }.buttonStyle(Quiet(fill: .desk))
+                Divider().overlay(Color.line)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Папка для PDF").font(.system(size: 12)).foregroundStyle(Color.soft)
                     if let f = store.folder {
-                        Button { NSWorkspace.shared.open(f) } label: { Label(f.lastPathComponent, systemImage: "folder").lineLimit(1) }
-                            .help("Відкрити папку з PDF")
+                        Button { NSWorkspace.shared.open(f) } label: { Label(f.lastPathComponent, systemImage: "folder").lineLimit(1).truncationMode(.middle) }
+                            .buttonStyle(.plain).font(.system(size: 13, weight: .medium)).help("Відкрити: \(f.path)")
                     }
-                }.buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.carbon)
+                    Button { store.chooseFolder() } label: { Text(store.folder == nil ? "Вибрати папку" : "Змінити папку").frame(maxWidth: .infinity) }
+                        .buttonStyle(Quiet(fill: .desk))
+                }
             }.padding(14)
         }
         .background(Color.sheet)
@@ -229,7 +236,7 @@ struct Row: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("Копіювати постачальника") { store.copySupplier(item.id) }
+            Button("Копіювати постачальника") { store.copy(item.supplier, as: "supplier") }
             Button("Ще один чек із цього фото") { store.addAnother(from: item.id) }
             if store.canJoin(item.id) { Button("Приєднати до попереднього") { store.join(item.id) } }
             if item.parts.count > 1 { Button("Розділити сторінки на окремі чеки") { store.split(item.id) } }
@@ -394,7 +401,7 @@ struct Memory: View {
                 Text(store.learnedSize).font(.system(size: 12, weight: .semibold)).monospacedDigit().foregroundStyle(Color.ink)
                     .help("Стільки місця на цьому Mac займає навчене. Сама модель розпізнавання вбудована в macOS.")
             }
-            Text("Уже навчений: \(store.builtIn.shops) великих мереж і \(store.builtIn.examples) прикладів." + (l.receipts == 0
+            Text("Уже знає компаній: \(store.builtIn.shops)." + (l.receipts == 0
                  ? " Далі вчиться на твоїх чеках." : " Від тебе вивчив чеків: \(l.receipts), магазинів: \(l.shops), обрізок: \(l.crops)."))
                 .font(.system(size: 12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
         }
@@ -441,6 +448,7 @@ struct Details: View {
             }))
             .textFieldStyle(.plain).font(.system(size: 36, weight: .heavy).width(.condensed).monospacedDigit())
             .foregroundStyle(item.date == nil ? Color.alert : Color.ink)
+            copyIcon("date", item.date == nil ? "" : item.dateText, "Копіювати дату")
             Button { calendarOpen = true } label: { Image(systemName: "calendar").font(.system(size: 17)).frame(width: 30, height: 30).contentShape(Rectangle()) }
                 .buttonStyle(.plain).foregroundStyle(Color.carbon).help("Вибрати в календарі")
                 .popover(isPresented: $calendarOpen) {
@@ -453,13 +461,15 @@ struct Details: View {
         if item.needsDate { hint(item.dateText.isEmpty ? "На чеку не видно дати. Впишіть її або виберіть у календарі." : "Формат: 12/23/26") }
         else if item.checkDate { hint("Місяць і день можна прочитати двома способами. Звірте з чеком.") }
 
-        label("Постачальник").padding(.top, 26)
+        label("Постачальник").padding(.top, 18)
         HStack(alignment: .top, spacing: 6) {
-            TextField("Назва", text: Binding(get: { item.supplier }, set: { v in
+            TextField("Назва", text: Binding(get: { item.supplier }, set: { typed in
+                let v = Latin.letters(typed)
                 guard v != item.supplier else { return }
                 store.update(item.id) { $0.supplier = v; $0.supplierEdited = true; $0.savedURL = nil }
             }), axis: .vertical)
             .textFieldStyle(.plain).font(.system(size: 17, weight: .semibold)).lineLimit(1...4)
+            copyIcon("supplier", item.supplier, "Копіювати постачальника")
             let c = item.reading.candidates
             if c.count > 1 {
                 Menu {
@@ -470,19 +480,49 @@ struct Details: View {
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Інші назви з цього чека")
             }
         }
-        Button { store.copySupplier(item.id) } label: {
-            Label(store.copied == item.id ? "Скопійовано" : "Копіювати назву", systemImage: store.copied == item.id ? "checkmark" : "doc.on.doc")
-        }
-        .buttonStyle(Solid()).disabled(item.supplier.isEmpty).padding(.top, 12)
 
-        label("Файл").padding(.top, 26)
+        label("Сума, грн").padding(.top, 18)
+        HStack(spacing: 6) {
+            TextField("0.00", text: Binding(get: { item.amount }, set: { typed in
+                let v = typed.replacingOccurrences(of: ",", with: ".")
+                guard v != item.amount else { return }
+                store.update(item.id) { $0.amount = v; $0.amountEdited = true }
+            })).textFieldStyle(.plain).font(.system(size: 17, weight: .semibold).monospacedDigit())
+            copyIcon("amount", item.amount, "Копіювати суму")
+        }
+        if item.checkAmount { hint("На чеку є різні суми. Звірте з чеком.") }
+
+        label("Призначення для звіту").padding(.top, 18)
+        HStack(alignment: .top, spacing: 6) {
+            TextField("Наприклад, club supplies", text: Binding(get: { item.purpose }, set: { v in
+                guard v != item.purpose else { return }
+                store.update(item.id) { $0.purpose = v; $0.purposeEdited = true }
+            }), axis: .vertical).textFieldStyle(.plain).font(.system(size: 14, weight: .medium)).lineLimit(1...3)
+            copyIcon("purpose", item.purpose, "Копіювати призначення")
+        }
+
+        Button { store.copyReport([item], as: "row") } label: {
+            Label(store.copied == "row" ? "Скопійовано" : "Копіювати для звіту", systemImage: store.copied == "row" ? "checkmark" : "tablecells")
+        }
+        .buttonStyle(Solid()).disabled(item.date == nil).padding(.top, 18).help("Дата, постачальник, призначення, Y: одразу на чотири колонки таблиці")
+        if store.reportItems.count > 1 {
+            Button(store.copied == "all" ? "Скопійовано" : "Копіювати всі чеки (\(store.reportItems.count))") { store.copyReport(store.reportItems, as: "all") }
+                .buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.carbon).padding(.top, 8)
+        }
+
+        label("Файл").padding(.top, 18)
         if let u = item.savedURL {
             Text(Naming.shown(u)).font(.system(size: 14, weight: .medium)).textSelection(.enabled)
             Button("Показати у Finder") { NSWorkspace.shared.activateFileViewerSelecting([u]) }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.carbon).padding(.top, 4)
         } else {
-            Text(item.date.map { Naming.screen.string(from: $0) + ".pdf" } ?? "Спершу потрібна дата").font(.system(size: 14, weight: .medium))
+            Text(item.date.map { Naming.title($0, item.supplier) + ".pdf" } ?? "Спершу потрібна дата").font(.system(size: 14, weight: .medium)).fixedSize(horizontal: false, vertical: true)
             Button("Зберегти лише цей") { store.save([item]) }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.carbon).disabled(item.date == nil || item.scans.isEmpty).padding(.top, 4)
         }
+    }
+    private func copyIcon(_ what: String, _ text: String, _ help: String) -> some View {
+        Button { store.copy(text, as: what) } label: {
+            Image(systemName: store.copied == what ? "checkmark" : "doc.on.doc").font(.system(size: 14)).frame(width: 26, height: 24).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(Color.carbon).disabled(text.isEmpty).help(help).accessibilityLabel(help)
     }
     private func label(_ s: String) -> some View { Text(s).font(.system(size: 12)).foregroundStyle(Color.soft).padding(.bottom, 5) }
     private func hint(_ s: String) -> some View { Text(s).font(.system(size: 12)).foregroundStyle(Color.alert).padding(.top, 4).fixedSize(horizontal: false, vertical: true) }

@@ -13,7 +13,12 @@ struct Item: Identifiable {
     var supplierEdited = false
     var dateText = ""
     var dateEdited = false
-    var savedURL: URL?
+    var amount = ""
+    var amountEdited = false
+    var purpose = ""
+    var purposeEdited = false
+    var savedURL: URL? { didSet { if let savedURL { lastURL = savedURL } } }
+    private(set) var lastURL: URL? // попередній файл цього чека, якщо його вже зберігали
 
     init(url: URL) { parts = [Part(url: url)] }
     init(parts: [Part]) { self.parts = parts }
@@ -23,6 +28,8 @@ struct Item: Identifiable {
     var scans: [Scan] { parts.compactMap(\.scan) }
     var date: Date? { Naming.parse(dateText) }
     var needsDate: Bool { phase == .ready && date == nil }
+    var checkAmount: Bool { !amountEdited && !amount.isEmpty && reading.amountIsUncertain }
+    var reportRow: String? { date.map { Report.row($0, supplier, purpose) } }
     var checkDate: Bool { !dateEdited && date != nil && reading.dateIsUncertain }
 }
 
@@ -33,7 +40,8 @@ final class Store: ObservableObject {
     @Published var items: [Item] = []
     @Published var selection: UUID?
     @Published var editingCrop = false
-    @Published var copied: UUID?
+    @Published var copied: String? // що саме щойно скопійовано
+    var pasteboard = NSPasteboard.general
     @Published var notice: String?
     @Published var warmingUp = true
     @Published var learned: (receipts: Int, crops: Int, shops: Int)
@@ -50,7 +58,7 @@ final class Store: ObservableObject {
         // Перший запуск: macOS готує модель розпізнавання близько хвилини, тож починаємо одразу.
         queue.async {
             if let c = CGContext(data: nil, width: 900, height: 900, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let img = c.makeImage() { _ = OCR.read(img) }
+                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let img = c.makeImage() { _ = try? OCR.read(img) }
             DispatchQueue.main.async { self.warmingUp = false }
         }
     }
@@ -119,6 +127,8 @@ final class Store: ObservableObject {
         guard !it.scans.isEmpty else { return }
         it.reading = Imaging.read(it.scans, learner: learner)
         if !it.supplierEdited { it.supplier = it.reading.supplier }
+        if !it.amountEdited { it.amount = it.reading.amount }
+        if !it.purposeEdited { it.purpose = it.reading.purpose }
         if !it.dateEdited { it.dateText = it.reading.date.map(Naming.screen.string) ?? "" }
     }
 
@@ -206,13 +216,17 @@ final class Store: ObservableObject {
         notice = nil
     }
 
-    func copySupplier(_ id: UUID?) {
-        guard let it = items.first(where: { $0.id == id }), !it.supplier.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(it.supplier, forType: .string)
-        copied = it.id
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if self.copied == it.id { self.copied = nil } }
+    func copy(_ text: String, as what: String) {
+        guard !text.isEmpty else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        copied = what
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if self.copied == what { self.copied = nil } }
     }
+
+    /// Готові чеки за датою, як вони підуть у звіт.
+    var reportItems: [Item] { items.filter { $0.phase == .ready && $0.date != nil }.sorted { $0.date! < $1.date! } }
+    func copyReport(_ list: [Item], as what: String) { copy(list.compactMap(\.reportRow).joined(separator: "\n"), as: what) }
 
     // MARK: Збереження
 
@@ -242,8 +256,14 @@ final class Store: ObservableObject {
             guard let date = it.date else { continue }
             do {
                 let data = try Imaging.pdf(it.scans, title: it.supplier)
-                let url = Naming.freeURL(for: date, in: folder)
-                try data.write(to: url, options: .withoutOverwriting)
+                // Виправили вже збережений чек: старий файл — у Смітник, щоб не лишався дублікат.
+                // Новий PDF спершу пишемо окремо: якщо місця нема, старий лишиться на місці.
+                let ready = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+                try data.write(to: ready)
+                defer { try? FileManager.default.removeItem(at: ready) }
+                if let old = it.lastURL, FileManager.default.fileExists(atPath: old.path) { try FileManager.default.trashItem(at: old, resultingItemURL: nil) }
+                let url = Naming.freeURL(for: date, it.supplier, in: folder)
+                try FileManager.default.moveItem(at: ready, to: url)
                 update(it.id) { $0.savedURL = url }
                 teach(it, date)
                 done += 1
@@ -269,7 +289,7 @@ final class Store: ObservableObject {
             let h = Parser.calendar.dateComponents([.day, .month], from: $0.date)
             return hit == nil && h.day == c.month && h.month == c.day && $0.dayFirst != nil
         }
-        learner.learnShop(keys: r.keys, header: r.header, name: it.supplier, dayFirst: swapped.map { !$0.dayFirst! } ?? hit?.dayFirst)
+        learner.learnShop(keys: r.keys, header: r.header, name: it.supplier, dayFirst: swapped.map { !$0.dayFirst! } ?? hit?.dayFirst, purpose: it.purpose)
         learner.learnDate(r.dateHits, truth: date)
         for p in it.parts where !p.cropEdited { learner.learnCrop(p.candidates, truth: p.quad) }
         learner.noteConfirmed()

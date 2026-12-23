@@ -2,6 +2,7 @@ import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import CoreText
+import CryptoKit
 import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
@@ -88,6 +89,9 @@ struct Reading {
     var keys: [String] = []
     var header: [String] = []
     var supplierIsLearned = false
+    var amount = "" // «3869.57»
+    var amountIsUncertain = false
+    var purpose = ""
 }
 
 struct Scan {
@@ -123,6 +127,28 @@ enum ReceiptError: LocalizedError {
 }
 
 enum Imaging {
+    private static let gate = NSLock()
+    private static var awake = false
+
+    /// Після встановлення чи оновлення macOS готує розпізнавання до кількох хвилин і весь цей час відмовляє.
+    /// Чекаємо, бо інакше чек виглядав би порожнім. Далі — лише кілька коротких повторів.
+    static func look(at image: CGImage, _ requests: [VNRequest]) throws {
+        let start = Date()
+        var tries = 0
+        while true {
+            do {
+                try VNImageRequestHandler(cgImage: image).perform(requests)
+                gate.withLock { awake = true }
+                return
+            } catch {
+                tries += 1
+                let ready = gate.withLock { awake }
+                if ready ? tries >= 5 : Date().timeIntervalSince(start) > 300 { throw error }
+                Thread.sleep(forTimeInterval: 1.5)
+            }
+        }
+    }
+
     static let ci = CIContext()
 
     static func pageCount(_ url: URL) -> Int? {
@@ -173,7 +199,7 @@ enum Imaging {
         rectReq.minimumSize = 0.1
         rectReq.minimumConfidence = 0.5
         rectReq.quadratureTolerance = 25
-        try? VNImageRequestHandler(cgImage: small).perform([textReq, rectReq])
+        try? Imaging.look(at: small, [textReq, rectReq])
         let text = (textReq.results ?? []).map(\.boundingBox)
         func lines(_ q: Quad) -> Int { text.filter { q.contains(CGPoint(x: $0.midX, y: $0.midY)) }.count }
 
@@ -185,7 +211,7 @@ enum Imaging {
         for _ in 0..<6 {
             guard let cg = ci.createCGImage(work, from: extent) else { break }
             let req = VNDetectDocumentSegmentationRequest()
-            try? VNImageRequestHandler(cgImage: cg).perform([req])
+            try? Imaging.look(at: cg, [req])
             guard let r = req.results?.first, r.confidence > (segmented.isEmpty ? 0.3 : 0.8) else { break }
             let q = Quad(tl: r.topLeft, tr: r.topRight, br: r.bottomRight, bl: r.bottomLeft)
             if segmented.contains(where: { $0.contains(q.center) || q.contains($0.center) }) { break }
@@ -291,11 +317,11 @@ enum Imaging {
         let cropped = crop(image, to: quad)
         var t = turns ?? 0
         var upright = rotate(cropped, turns: t)
-        var text = OCR.read(upright)
+        var text = try OCR.read(upright)
         if turns == nil, text.turnsNeeded != 0 {
             t = text.turnsNeeded
             upright = rotate(cropped, turns: t)
-            text = OCR.read(upright)
+            text = try OCR.read(upright)
         }
         let codes = OCR.codes(upright)
         return Scan(jpeg: try jpeg(upright),
@@ -403,7 +429,7 @@ enum Imaging {
 enum OCR {
     struct Output { var rows: [String]; var words: [Word]; var turnsNeeded: Int }
 
-    static func read(_ image: CGImage) -> Output {
+    static func read(_ image: CGImage) throws -> Output {
         // Дрібний друк читається краще, якщо зображення збільшити.
         var input = image
         let short = CGFloat(min(image.width, image.height))
@@ -417,7 +443,7 @@ enum OCR {
         req.recognitionLevel = .accurate
         req.recognitionLanguages = ["uk-UA", "en-US"]
         req.usesLanguageCorrection = true
-        try? VNImageRequestHandler(cgImage: input).perform([req])
+        try Imaging.look(at: input, [req])
 
         var parts: [Word] = []
         var votes = [0, 0, 0, 0]
@@ -444,7 +470,7 @@ enum OCR {
     static func codes(_ image: CGImage) -> [String] {
         let req = VNDetectBarcodesRequest()
         req.symbologies = [.qr]
-        try? VNImageRequestHandler(cgImage: image).perform([req])
+        try? Imaging.look(at: image, [req])
         return (req.results ?? []).compactMap(\.payloadStringValue)
     }
 }
@@ -453,15 +479,19 @@ enum Parser {
     static func parse(_ rows: [String], qr: [String] = [], learner: Learner, now: Date = Date()) -> Reading {
         var r = Reading()
         r.keys = keys(rows, qr: qr)
-        r.header = Array(rows.prefix(6))
+        r.header = payment(rows) == nil ? Array(rows.prefix(6)) : [] // у банку шапка всім однакова
         let known = learner.recall(keys: r.keys, header: r.header)
-        r.candidates = suppliers(rows)
+        let isPayment = payment(rows) != nil
+        r.candidates = suppliers(rows).map { Latin.name($0, isPayment: isPayment) }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
         if let known {
-            r.candidates.removeAll { $0 == known.name }
-            r.candidates.insert(known.name, at: 0)
+            let name = Latin.name(known.name, isPayment: isPayment)
+            r.candidates.removeAll { $0 == name }
+            r.candidates.insert(name, at: 0)
             r.supplierIsLearned = true
         }
         r.supplier = r.candidates.first ?? ""
+        r.purpose = known?.purpose ?? ""
+        if let t = total(rows) { r.amount = t.amount; r.amountIsUncertain = t.uncertain }
         r.dateHits = dates(rows, qr: qr, dayFirst: known?.dayFirst, now: now)
         if !r.dateHits.isEmpty {
             let hit = r.dateHits[learner.pickDate(r.dateHits.map(\.features))]
@@ -480,15 +510,82 @@ enum Parser {
         }
     }
 
+    /// Скільки заплачено. Суму на чеку друкують кілька разів, тож рядки «голосують» за своє число.
+    static func total(_ rows: [String]) -> (amount: String, uncertain: Bool)? {
+        let number = #"(?<![\d.,/*-])(\d{1,3}(?: \d{3})+|\d{1,7})[.,] ?(\d{2})(?![\d.,]*\d)"#
+        func numbers(_ r: String) -> [Int] {
+            // «З 000.00»: літера З замість трійки
+            let t = r.replacingOccurrences(of: #"(?<![\p{L}\d])[Зз](?= ?\d{3}[.,]\d{2})"#, with: "3", options: .regularExpression)
+            return groups(number, t).compactMap { Int(($0[1] + $0[2]).replacingOccurrences(of: " ", with: "")) }
+        }
+        func alone(_ r: String) -> Int? {
+            r.range(of: #"^\W{0,3}[\d ]+[.,] ?\d{2}\s*(грн|uah|₴)?\.?$"#, options: [.regularExpression, .caseInsensitive]) != nil ? numbers(r).first : nil
+        }
+        let labels: [(String, Int)] = [
+            (#"сума разом|загалом сплачено|варт="#, 4), (#"до (с|о)плати|до смати|^\W*сума(?!\p{L})|^\W*total"#, 3),
+            (#"разом|всього|усього|на суму|безготівков|готівк|картк|плат\. карта"#, 2)]
+        let skip = #"без пдв|сума пдв|комісі|зни[жчк]|балів|решта|всього за (робот|товар|послуги)|кешбек|літерами|залишок|на рахунок"#
+        var votes: [Int: Int] = [:], order: [Int] = []
+        for (i, row) in rows.enumerated() {
+            let low = row.lowercased()
+            guard let w = labels.first(where: { low.range(of: $0.0, options: .regularExpression) != nil })?.1 else { continue }
+            let vatIncluded = low.contains("з пдв") || low.hasPrefix("варт=")
+            if low.range(of: skip, options: .regularExpression) != nil || (low.contains("пдв") && !vatIncluded) { continue }
+            // Число або в цьому ж рядку, або окремо поруч: спершу нижче, потім вище.
+            let near = [i + 1, i + 2].first { j in j < rows.count && alone(rows[j]) != nil && !rows[(i + 1)...j].contains { $0.lowercased().contains("пдв") } }.flatMap { alone(rows[$0]) }
+                ?? [i - 1, i - 2].filter { $0 >= 0 }.compactMap { alone(rows[$0]) }.max()
+            guard let n = numbers(row).first ?? near, n > 0 else { continue }
+            if votes[n] == nil { order.append(n) }
+            votes[n, default: 0] += w
+        }
+        guard let top = votes.values.max() else { return nil }
+        let best = order.filter { votes[$0] == top }.last!
+        return (String(format: "%d.%02d", best / 100, best % 100), votes.contains { $0.key != best && $0.value * 2 > top })
+    }
+
+    struct Payee { var name: String; var keys: [String] }
+
+    /// Банківська квитанція: важливий отримувач, а не банк. nil — звичайний чек.
+    static func payment(_ rows: [String]) -> Payee? {
+        func starts(_ r: String, _ w: [String]) -> Bool { let l = r.lowercased(); return w.contains { l.hasPrefix($0) } }
+        guard let at = rows.firstIndex(where: { starts($0, ["отримувач", "одержувач"]) }),
+              rows.prefix(at).contains(where: { starts($0, ["відправник", "платник"]) }) else { return nil }
+        var block = Array(rows[at...].prefix(9))
+        if let end = block.firstIndex(where: { starts($0, ["деталі", "сума", "призначення"]) }) { block = Array(block[..<end]) }
+        let label = #"^\s*(отримувач|одержувач)?[\s:]*(імʼя|ім'я|ім’я|ім`я|назва|найменування)?[\s:]*"#
+        var name = ""
+        for (i, r) in block.prefix(2).enumerated() where name.isEmpty {
+            if i > 0, groups(#"^\s*(імʼя|ім'я|ім’я|ім`я|назва|найменування)"#, r).isEmpty { continue }
+            let t = clean(r.replacingOccurrences(of: label, with: "", options: [.regularExpression, .caseInsensitive]))
+            if t.filter(\.isLetter).count >= 3 { name = t }
+        }
+        var keys: [String] = []
+        for r in block {
+            let digits = r.replacingOccurrences(of: #"(?<=\d) (?=\d)"#, with: "", options: .regularExpression)
+            for g in groups(#"(?<!\d)(\d{27})(?!\d)"#, digits) { keys.append(mark(g[1])) }
+            // Банк друкує картку то повністю, то із зірочками, тому беремо лише видимі в обох випадках цифри.
+            for g in groups(#"(?<!\d)(\d{6})(?:\d{6}|[*xXхХ•]{4,8})(\d{4})(?!\d)"#, digits) { keys.append(mark(g[1] + g[2])) }
+        }
+        if !name.isEmpty { keys.append("імʼя " + name.lowercased()) }
+        return Payee(name: name, keys: keys)
+    }
+
+    /// Номер картки чи рахунку в пам'ять не пишемо: лише короткий відбиток, з якого номер не відновити.
+    private static func mark(_ number: String) -> String {
+        "рахунок " + SHA256.hash(data: Data(number.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Номери, що належать магазину: спершу податкові (ПН, ІД, ЄДРПОУ), потім каса (ФН, ЗН).
     /// Беремо лише підписані: інакше сплутаємо з кодом товару, банку чи телефоном.
     static func keys(_ rows: [String], qr: [String]) -> [String] {
+        if let p = payment(rows) { return p.keys }
         var tax: [String] = [], till: [String] = []
         for (i, row) in rows.enumerated() {
             let f = folded(row)
             if i < 14 {
                 for g in groups(#"(?<!\p{L})(?:ПН|ТН|ІД|ТД|ІD|ІПН|ЄДРПОУ|РНОКПП)[\s:№.]{0,3}(\d{12}|\d{10}|\d{8})(?!\d)"#, f) { tax.append(g[1]) }
-                for g in groups(#"(?<![\d*Xx+])(?!380)(\d{12})(?!\d)"#, row) { tax.append(g[1]) }
+                // Без підпису — лише якщо в рядку майже немає слів, інакше це код товару.
+                if row.filter(\.isLetter).count <= 6 { for g in groups(#"(?<![\d*Xx+])(?!380)(\d{12})(?!\d)"#, row) { tax.append(g[1]) } }
             }
             for g in groups(#"(?<!\p{L})(?:ФН|ПРРО)[\s:]{0,3}(\d{10})(?!\d)"#, f) { till.append(g[1]) }
         }
@@ -511,6 +608,13 @@ enum Parser {
         ("sep", 9), ("oct", 10), ("nov", 11), ("dec", 12),
     ]
 
+    /// «груд.», «вер», «cepn» (латинські літери замість українських), «Sep».
+    private static func month(_ word: String) -> Int? {
+        func find(_ w: String) -> Int? { w.count < 3 ? nil : months.first { w.hasPrefix($0.0) || $0.0.hasPrefix(w) }?.1 }
+        let twins: [Character: Character] = ["a": "а", "b": "в", "c": "с", "e": "е", "i": "і", "k": "к", "m": "м", "n": "п", "o": "о", "p": "р", "t": "т", "x": "х", "y": "у"]
+        return find(word) ?? find(String(word.map { twins[$0] ?? $0 }))
+    }
+
     static func dates(_ rows: [String], qr: [String] = [], dayFirst known: Bool? = nil, now: Date = Date()) -> [DateHit] {
         let letters = rows.joined(separator: " ").unicodeScalars.filter { CharacterSet.letters.contains($0) }
         let cyr = letters.filter { (0x400...0x52F).contains($0.value) }.count
@@ -525,9 +629,11 @@ enum Parser {
             let low = fromQR ? "" : rows[i].lowercased()
             let time = !groups(#"(?<![\d.\-/])([01]?\d|2[0-3])[:\-]\s?[0-5]\d([:\-][0-5]\d)?(?![\d.\-/])"#, low).isEmpty
             let word = ["дата", "date", "час", "надруков"].contains(where: low.contains)
-            let bad = ["термін", "дійсн", "придатн", "народж", "версі", "ліценз", "відпр", "приб", "expir", "valid", "return", "best before"].contains(where: low.contains)
+            let bad = ["термін", "дійсн", "придатн", "народж", "версі", "ліценз", "відпр", "приб", "діє", " до ", "планов", "expir", "valid", "return", "best before"].contains(where: low.contains)
+            // «04.09.2025 - 17.09.2025» — строк акції, а не покупка
+            let period = !groups(#"(\d{2}[./]\d{2}[./]\d{2,4})\s?[-–—]\s?\d{2}[./]\d{2}[./]\d{2,4}"#, low).isEmpty
             hits.append(DateHit(date: date, uncertain: uncertain, dayFirst: dayFirst, features: [
-                fullYear ? 1 : 0, time ? 1 : 0, word ? 1 : 0, bad ? 1 : 0, Double(i) / Double(max(1, rows.count)), fromQR ? 1 : 0]))
+                fullYear ? 1 : 0, time ? 1 : 0, word ? 1 : 0, bad || period ? 1 : 0, Double(i) / Double(max(1, rows.count)), fromQR ? 1 : 0]))
         }
 
         // У QR фіскального чека дата записана точно.
@@ -553,12 +659,17 @@ enum Parser {
             }
             let low = row.lowercased()
             for g in groups(#"(?<!\d)(\d{1,2})[\s.\-]*(\p{L}{3,})[\s.,\-]*(\d{4})"#, low) {
-                if let m = months.first(where: { g[2].hasPrefix($0.0) }) { add(Int(g[3])!, m.1, Int(g[1])!, false, i, fullYear: true) }
+                if let m = month(g[2]) { add(Int(g[3])!, m, Int(g[1])!, false, i, fullYear: true) }
+            }
+            for g in groups(#"(?<!\d)(\d{1,2})-(\p{L}{3,})-(\d{2})(?!\d)"#, low) {
+                if let m = month(g[2]) { add(Int(g[3])!, m, Int(g[1])!, false, i, fullYear: false) }
             }
             for g in groups(#"(\p{L}{3,})[\s.]*(\d{1,2})(?:st|nd|rd|th)?[\s,.]+(\d{4})"#, low) {
-                if let m = months.first(where: { g[1].hasPrefix($0.0) }) { add(Int(g[3])!, m.1, Int(g[2])!, false, i, fullYear: true) }
+                if let m = month(g[1]) { add(Int(g[3])!, m, Int(g[2])!, false, i, fullYear: true) }
             }
         }
+        // Поруч із покупкою бувають старі дати ліцензій і сертифікатів.
+        if let last = hits.map(\.date).max() { for i in hits.indices where last.timeIntervalSince(hits[i].date) > 86400 * 300 { hits[i].features[3] = 1 } }
         return hits
     }
 
@@ -578,27 +689,25 @@ enum Parser {
     ]
     private static func folded(_ s: String) -> String { String(s.uppercased().map { twins[$0] ?? $0 }) }
 
-    private static let longLLC = #"ТОВАРИСТВО\s+З\s+ОБМЕЖЕНОЮ\s+ВІДПОВІДАЛЬНІСТЮ"#
+    private static let longLLC = #"ТОВАРИСТВО\s+З\s+\p{L}{7,11}\s+ВІДПО\p{L}+"#
     private static let legal = #"(?<!\p{L})(ТОВАРИСТВО|ТЗОВ|ТОВ|ФОП|ПІІ|ПРАТ|ПАТ|АТ|ПП|ДП|КП|ФІЗИЧНА\s+ОСОБА)(?!\p{L})"#
     private static let english = #"(?<!\p{L})(LLC|L\.L\.C|INC|LTD|CORP|GMBH|LLP)(?!\p{L})"#
     private static let noise = ["чек", "адрес", "вул", "просп", "м.", "місто", "обл", "каса", "касир", "тел", "єдрпоу", "ід ", "іпн", "пн ", "зн ", "фн ",
                                 "пр-т", "пр.", "буд", "район", "р-н", "київ", "київ:", "трц", "трк", "село", "артикул", "арт.",
                                 "дата", "ласкаво", "дякуємо", "вітаємо", "сума", "receipt", "invoice", "welcome", "thank", "phone", "tel", "www", "http",
-                                "street", " ave", " blvd", "store #", "cashier", "квитанц", "накладна", "оператор", "ідентиф", "магазин №"]
+                                "street", " ave", " blvd", "store #", "cashier", "квитанц", "накладна", "піб", "покупець", "відомість", "e-mail", "email", "рахунок", "замовлення", "наряд", "переказ", "відправник", "виконавець", "розрахунку", "registration", "date", "оператор", "ідентиф", "магазин №"]
 
     static func suppliers(_ rows: [String]) -> [String] {
+        if let p = payment(rows) { return p.name.isEmpty ? [] : [p.name] }
+        // Чек NovaPay — це оплата Новій пошті: як і в банку, постачальник — отримувач.
+        if case let top = rows.prefix(14).joined(separator: " ").lowercased(), top.contains("переказ"), top.range(of: #"нова\W|овапей|novapay"#, options: .regularExpression) != nil { return ["ТОВ \"Нова пошта\""] }
         let head = Array(rows.prefix(max(8, rows.count / 2)))
         var out: [String] = []
         func add(_ s: String) {
-            let t = clean(s)
+            let t = clean(s.replacingOccurrences(of: #"^\s*[ПP][ІIi][БB][:/\s]*"#, with: "", options: .regularExpression))
             if t.filter(\.isLetter).count >= 3, !out.contains(where: { $0.caseInsensitiveCompare(t) == .orderedSame }) { out.append(t) }
         }
 
-        // Платіж через банк: постачальник — отримувач, а не банк і не платник.
-        if let i = rows.firstIndex(where: { $0.lowercased().hasPrefix("отримувач") }) {
-            let same = String(rows[i].dropFirst(9)), next = i + 1 < rows.count ? rows[i + 1] : ""
-            add((same.filter(\.isLetter).count >= 3 ? same : next).replacingOccurrences(of: #"^[\s:]*(Імʼя|Ім'я|Ім’я|Назва|Найменування)?[\s:]*"#, with: "", options: .regularExpression))
-        }
         for (i, row) in head.enumerated() {
             let f = folded(row)
             guard f.count == row.count, let r = f.range(of: legal, options: .regularExpression) else { continue }
@@ -611,7 +720,9 @@ enum Parser {
             add(shorten(name))
         }
         for row in head where row.range(of: english, options: [.regularExpression, .caseInsensitive]) != nil { add(row) }
-        for row in head.prefix(8) {
+        for (i, row) in head.prefix(8).enumerated() {
+            // Під «Покупець:» стоїть твоє імʼя, а не магазин.
+            if i > 0, ["покупець", "платник", "bill to", "billed to"].contains(where: head[i - 1].lowercased().contains) { continue }
             let low = row.lowercased()
             let letters = row.filter(\.isLetter).count
             if letters >= 3, Double(letters) > Double(row.count) * 0.55, !noise.contains(where: low.contains) { add(row) }
@@ -662,8 +773,7 @@ enum Naming {
         return d
     }
     static let screen = formatter("MM/dd/yy")
-    // На диску «:», а Finder показує «/»: 12/23/26.pdf
-    static let file = formatter("MM:dd:yy")
+    // На диску замість «/» стоїть «:», а Finder показує «/».
     static func shown(_ url: URL) -> String { url.lastPathComponent.replacingOccurrences(of: ":", with: "/") }
 
     static func parse(_ s: String) -> Date? {
@@ -675,12 +785,84 @@ enum Naming {
         return date
     }
 
-    static func freeURL(for date: Date, in folder: URL) -> URL {
-        let base = file.string(from: date)
+    /// Назва файлу, як її покаже Finder: «12/23/26 ТОВ "Сільпо-Фуд"».
+    static func title(_ date: Date, _ supplier: String) -> String {
+        let name = supplier.replacingOccurrences(of: ":", with: "-")
+            .components(separatedBy: .controlCharacters).joined(separator: " ")
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        return (screen.string(from: date) + " " + name.prefix(90)).trimmingCharacters(in: .whitespaces)
+    }
+
+    static func freeURL(for date: Date, _ supplier: String = "", in folder: URL) -> URL {
+        let base = title(date, supplier).replacingOccurrences(of: "/", with: ":")
         var url = folder.appendingPathComponent(base + ".pdf"), n = 2
         while FileManager.default.fileExists(atPath: url.path) {
             url = folder.appendingPathComponent("\(base) \(n).pdf"); n += 1
         }
         return url
+    }
+}
+
+// MARK: Фінзвіт
+
+enum Report {
+    /// Рядок звіту: дата, постачальник, призначення, чек Y. Сума йде окремо, бо її колонка залежить від категорії.
+    static func row(_ date: Date, _ supplier: String, _ purpose: String) -> String {
+        [Naming.screen.string(from: date), supplier, purpose, "Y"]
+            .map { $0.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression) }.joined(separator: "\t")
+    }
+}
+
+// MARK: Латиниця
+
+/// Назва постачальника англійськими літерами: ФОП КОВАЛЬ ДАРІЯ ВОЛОДИМИРІВНА → PE "KOVAL DARIIa".
+/// Літери за українським стандартом (постанова № 55); складені пишуться як «Ia», «Kh» і серед великих.
+enum Latin {
+    private static let plain: [Character: String] = [
+        "а": "a", "б": "b", "в": "v", "г": "h", "ґ": "g", "д": "d", "е": "e", "є": "ie", "ж": "zh", "з": "z", "и": "y",
+        "і": "i", "ї": "i", "й": "i", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s",
+        "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch", "ь": "", "ю": "iu", "я": "ia",
+        "ы": "y", "э": "e", "ё": "io", "ъ": ""]
+    private static let first: [Character: String] = ["є": "ye", "ї": "yi", "й": "y", "ю": "yu", "я": "ya"]
+
+    static func letters(_ s: String) -> String {
+        guard s.range(of: #"\p{Cyrillic}"#, options: .regularExpression) != nil else { return s }
+        let s = s.replacingOccurrences(of: #"(?<=\p{L})['ʼ’`](?=\p{L})"#, with: "", options: .regularExpression)
+        var out = "", prev: Character = " "
+        for c in s {
+            let low = Character(c.lowercased())
+            if var t = (prev.isLetter ? nil : first[low]) ?? plain[low] {
+                if low == "г", "зЗzZ".contains(prev) { t = "gh" }
+                out += c.isUppercase ? t.prefix(1).uppercased() + t.dropFirst() : t
+            } else { out.append(c) }
+            prev = c
+        }
+        return out
+    }
+
+    /// Уже латинські назви не чіпає.
+    static func name(_ s: String, isPayment: Bool = false) -> String {
+        guard s.range(of: #"\p{Cyrillic}"#, options: .regularExpression) != nil else { return s }
+        func has(_ p: String, _ t: String) -> Range<String.Index>? { t.range(of: p, options: [.regularExpression, .caseInsensitive]) }
+        if has(#"^(ГУК|УК|ГУ|ДПС|Головне управління (ДПС|ДКС|Держ))(?!\p{L})"#, s) != nil { return "State Tax Service of Ukraine" }
+
+        if has(#"макдональдз"#, s) != nil { return "McDonalds" }
+        var t = s.replacingOccurrences(of: #"[«»“”„]"#, with: "\"", options: .regularExpression)
+            .replacingOccurrences(of: #"(?<!\p{L})['’]|['’](?!\p{L})"#, with: "\"", options: .regularExpression)
+        let form = has(#"^\s*(ФО[ПЛ]|ФІЗИЧНА ОСОБА\s*[-–—]?\s*ПІДП\p{L}*)(?!\p{L})"#, t)
+        let bare = (form.map { String(t[$0.upperBound...]) } ?? t).replacingOccurrences(of: "\"", with: "")
+        var words = bare.split(whereSeparator: \.isWhitespace).map(String.init)
+        let patronymic = words.count == 3 && has(#"(ович|евич|йович|ілліч|кузьмич|лукич|івна|ївна)$"#, words[2]) != nil
+        if patronymic { words.removeLast() }
+        if form != nil || (patronymic && !isPayment) { return "PE \"" + letters(words.joined(separator: " ")) + "\"" }
+        if patronymic { return letters(words.joined(separator: " ")) }
+
+        t = t.replacingOccurrences(of: #"^\s*ТЗОВ(?!\p{L})"#, with: "ТОВ", options: .regularExpression)
+        // «ТОВ "Петрол Контракт", АЗС з магазином…» — адреса після лапок зайва
+        if t.filter({ $0 == "\"" }).count >= 2, let q = t.lastIndex(of: "\""), t[..<q].last != " " { t = String(t[...q]) }
+        // «"ТОРГОВИЙ ДІМ "СИСТЕМИ"» → «ТОРГОВИЙ ДІМ "СИСТЕМИ"»
+        if t.filter({ $0 == "\"" }).count == 3, let q = t.firstIndex(of: "\"") { t.remove(at: q) }
+        return letters(t)
     }
 }
