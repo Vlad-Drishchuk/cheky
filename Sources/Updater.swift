@@ -13,12 +13,13 @@ struct Updater {
     var bundle: URL
     var current: String
 
+    /// Файл latest.json лежить у самому релізі: API GitHub має ліміт 60 запитів на годину з однієї IP-адреси.
     /// nil, якщо збірка без адреси репозиторію.
     static var main: Updater? {
         let info = Bundle.main.infoDictionary ?? [:]
         guard let repo = info["ChekyRepo"] as? String, !repo.isEmpty, let key = info["ChekyUpdateKey"] as? String,
               let v = info["CFBundleShortVersionString"] as? String,
-              let u = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else { return nil }
+              let u = URL(string: "https://github.com/\(repo)/releases/latest/download/latest.json") else { return nil }
         return Updater(latest: u, publicKey: key, bundle: Bundle.main.bundleURL, current: v)
     }
 
