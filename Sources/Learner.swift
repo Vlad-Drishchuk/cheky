@@ -30,7 +30,17 @@ final class Learner {
         var margins: [[Double]] = []
     }
     private var base = Base()
-    var builtIn: (shops: Int, examples: Int) { (base.shops.count, base.dateExamples.count + base.cropExamples.count) }
+    /// Компанії, які підтвердили інші користувачі. Важливіші за вбудовані, але не за твої.
+    private var common: [Shop] = []
+    func setShared(_ list: [(code: String, name: String)]) {
+        locked {
+            common = list.map { e in
+                let old = base.shops.first { $0.keys.contains { Self.sameKey($0, e.code) } }
+                return Shop(keys: [e.code], header: [], name: e.name, dayFirst: old?.dayFirst, purpose: old?.purpose)
+            }
+        }
+    }
+    var builtIn: (shops: Int, examples: Int) { (base.shops.count + common.filter { c in !base.shops.contains { $0.keys.contains { Self.sameKey($0, c.keys[0]) } } }.count, base.dateExamples.count + base.cropExamples.count) }
 
     private var state = State()
     private let url: URL?
@@ -127,7 +137,7 @@ final class Learner {
     func recall(keys: [String], header: [String]) -> Shop? {
         locked {
             // Номери йдуть за важливістю. Якщо номер бачили в різних назвах, він спільний (банк, посередник) і нічого не доводить.
-            for shops in [state.shops, base.shops] {
+            for shops in [state.shops, common, base.shops] {
                 for (i, k) in keys.enumerated() {
                     let hits = shops.filter { s in s.keys.contains { Self.sameKey($0, k) } }
                     guard let last = hits.last else { continue }

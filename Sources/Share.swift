@@ -1,0 +1,123 @@
+import CryptoKit
+import Foundation
+
+/// Спільне навчання. Вимкнене, доки людина сама не поставить галочку.
+/// Надсилається лише код ЄДРПОУ компанії та її назва; ФОП, імена, суми, дати, банківські квитанції і самі чеки — ніколи.
+final class Share: ObservableObject {
+    struct Entry: Codable, Equatable { var code: String; var name: String }
+
+    static let shared = Share(defaults: .standard)
+    static let database = "projects/cheky-receipts/databases/(default)/documents"
+
+    private let defaults: UserDefaults
+    var post: (URLRequest) async throws -> Int = { r in
+        let (_, answer) = try await URLSession.shared.data(for: r)
+        return (answer as? HTTPURLResponse)?.statusCode ?? 0
+    }
+    init(defaults: UserDefaults) { self.defaults = defaults; isOn = defaults.bool(forKey: "share") }
+
+    @Published var isOn: Bool {
+        didSet { defaults.set(isOn, forKey: "share"); if !isOn { waiting = [] } }
+    }
+    /// Ще не надіслане: без інтернету чекає до наступного запуску.
+    private(set) var waiting: [Entry] {
+        get { defaults.data(forKey: "shareWaiting").flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? [] }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "shareWaiting") }
+    }
+
+    // MARK: Що можна надсилати
+
+    /// Контрольна цифра коду ЄДРПОУ за першими сімома.
+    static func control(_ seven: String) -> Int? {
+        let d = seven.compactMap(\.wholeNumberValue)
+        guard d.count == 7, let n = Int(seven) else { return nil }
+        let w = (3_000_000...6_000_000).contains(n) ? [7, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6, 7]
+        var s = zip(d, w).reduce(0) { $0 + $1.0 * $1.1 } % 11
+        if s == 10 { s = zip(d, w).reduce(0) { $0 + $1.0 * ($1.1 + 2) } % 11 }
+        return s % 10
+    }
+    /// Код юридичної особи з номерів чека. 10 цифр — це людина або каса, їх не беремо.
+    static func code(_ keys: [String]) -> String? {
+        for k in keys where k.allSatisfy(\.isNumber) && (k.count == 8 || k.count == 12) {
+            let seven = String(k.prefix(7))
+            guard let c = control(seven) else { continue }
+            if k.count == 8 { if k == seven + "\(c)" { return k }; continue }
+            // Податковий номер платника ПДВ: остання цифра теж контрольна, тож випадкове число не пройде.
+            let sum = zip(k.compactMap(\.wholeNumberValue), [11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47]).reduce(0) { $0 + $1.0 * $1.1 }
+            if sum % 11 % 10 == k.last?.wholeNumberValue { return seven + "\(c)" }
+        }
+        return nil
+    }
+    /// Те саме правило стоїть і в базі (firestore.rules).
+    static func entry(keys: [String], name: String) -> Entry? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.count <= 80, name.range(of: #"^(TOV|AT|PRAT|PAT|DP|PII|KP) [A-Za-z0-9 "&.,+()/-]{2,}$"#, options: .regularExpression) != nil,
+              let code = code(keys) else { return nil }
+        return Entry(code: code, name: name)
+    }
+
+    /// Квитанції й перекази не надсилаємо зовсім, навіть коли отримувач — фірма.
+    static func isBank(_ rows: [String]) -> Bool {
+        rows.contains { $0.range(of: #"^\s*(отримувач|одержувач|платник|відправник)|квитанці|платіжн\p{L}* (інструкц|доручен)|призначення платежу|UA\d{2} ?\d{4}"#, options: [.regularExpression, .caseInsensitive]) != nil }
+    }
+
+    // MARK: Надсилання
+
+    func offer(keys: [String], name: String) {
+        guard isOn, let e = Self.entry(keys: keys, name: name) else { return }
+        waiting = waiting.filter { $0.code != e.code } + [e]
+        Task { await flush() }
+    }
+
+    /// Один комп'ютер — один голос за компанію. Різні компанії між собою не пов'язані.
+    private func voter(_ code: String) -> String {
+        let secret = defaults.string(forKey: "shareSecret") ?? UUID().uuidString
+        defaults.set(secret, forKey: "shareSecret")
+        return SHA256.hash(data: Data((secret + code).utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func request(_ e: Entry) -> URLRequest {
+        var r = URLRequest(url: URL(string: "https://firestore.googleapis.com/v1/\(Self.database):commit")!, timeoutInterval: 30)
+        r.httpMethod = "POST"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try? JSONSerialization.data(withJSONObject: ["writes": [[
+            "update": ["name": "\(Self.database)/names/\(e.code)_\(voter(e.code))",
+                       "fields": ["code": ["stringValue": e.code], "name": ["stringValue": e.name]]],
+            "updateTransforms": [["fieldPath": "at", "setToServerValue": "REQUEST_TIME"]],
+        ] as [String: Any]]])
+        return r
+    }
+
+    @MainActor func flush() async {
+        for e in waiting where isOn {
+            guard let status = try? await post(request(e)) else { return }
+            // 4xx — база не прийняла, повторювати нема сенсу; решту спробуємо наступного разу.
+            if status == 200 || (400..<500).contains(status) && status != 429 { waiting = waiting.filter { $0 != e } }
+        }
+    }
+
+    // MARK: Спільна база з GitHub
+
+    /// Файл підписаний тим самим ключем, що й оновлення.
+    static func open(_ file: Data, publicKey: String) -> [Entry]? {
+        struct Signed: Decodable { var payload: Data; var sig: Data }
+        guard let s = try? JSONDecoder().decode(Signed.self, from: file), let raw = Data(base64Encoded: publicKey),
+              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: raw), key.isValidSignature(s.sig, for: s.payload) else { return nil }
+        return try? JSONDecoder().decode([Entry].self, from: s.payload)
+    }
+
+    /// Спершу збережена копія, потім свіжа. Без інтернету лишається копія.
+    @MainActor static func load(into learner: @escaping () -> Learner, done: @escaping () -> Void) {
+        let info = Bundle.main.infoDictionary ?? [:]
+        guard let repo = info["ChekyRepo"] as? String, !repo.isEmpty, let key = info["ChekyUpdateKey"] as? String,
+              let url = URL(string: "https://raw.githubusercontent.com/\(repo)/main/Shared/base.json") else { return }
+        let copy = Learner.defaultURL.deletingLastPathComponent().appendingPathComponent("shared.json")
+        if let d = try? Data(contentsOf: copy), let e = open(d, publicKey: key) { learner().setShared(e.map { ($0.code, $0.name) }); done() }
+        Task {
+            guard let (d, _) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)),
+                  let e = open(d, publicKey: key) else { return }
+            try? d.write(to: copy, options: .atomic)
+            learner().setShared(e.map { ($0.code, $0.name) }); done()
+        }
+    }
+}

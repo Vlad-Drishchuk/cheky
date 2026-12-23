@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import PDFKit
@@ -227,6 +228,38 @@ check("joined pdf keeps pages", "\(PDFDocument(data: try! Imaging.pdf(both, titl
 if CommandLine.arguments.count > 3 {
     for (f, w) in zip(CommandLine.arguments[3...], ["2p TOV \"Silpo-Fud\" 10/19/2026", "2p TOV \"Silpo-Fud\" 12/17/2026"]) { check("real pdf", groupsOf(URL(fileURLWithPath: f)).replacingOccurrences(of: "FUd", with: "Fud"), w) }
 }
+
+// Спільне навчання: що можна надіслати, а що ніколи
+func sent(_ keys: [String], _ name: String) -> String { Share.entry(keys: keys, name: name).map { $0.code + " " + $0.name } ?? "-" }
+check("share: company code", sent(["42435174"], "TOV \"Avantazh-7\""), "42435174 TOV \"Avantazh-7\"")
+for (vat, code) in [("324355113247", "32435515"), ("407201926538", "40720198"), ("001353926654", "00135390")] {
+    check("share: vat number \(vat)", sent([vat, "3001137262"], "TOV \"Silpo Food\"").prefix(7) + "", code.prefix(7) + "")
+}
+check("share: random 12 digits", sent(["407201926539"], "TOV \"Silpo Food\""), "-")
+check("share: wrong control digit", sent(["42435175"], "TOV \"Avantazh-7\""), "-")
+check("share: person", sent(["3001137262"], "PE \"Kovalenko O\""), "-")
+check("share: person with a company code", sent(["42435174"], "PE \"Kovalenko O\""), "-")
+check("share: cyrillic", sent(["42435174"], "ТОВ \"Авантаж\""), "-")
+check("share: bank receipt", "\(Share.isBank(["Універсал Банк", "Отримувач: ТОВ Авантаж-7", "ЄДРПОУ 42435174"])) \(Share.isBank(["ПЛАТІЖНА ІНСТРУКЦІЯ"])) \(Share.isBank(["ТОВ Авантаж-7", "ПН 407201926538", "ПЛАТІЖНА СИСТЕМА VISA"]))", "true true false")
+let signer = Curve25519.Signing.PrivateKey(), body = try! JSONEncoder().encode([Share.Entry(code: "40720198", name: "TOV \"Shared\"")])
+let env = try! JSONSerialization.data(withJSONObject: ["payload": body.base64EncodedString(), "sig": signer.signature(for: body).base64EncodedString()])
+check("shared base: signature ok", "\(Share.open(env, publicKey: signer.publicKey.rawRepresentation.base64EncodedString())?.count ?? -1)", "1")
+check("shared base: other key refused", "\(Share.open(env, publicKey: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString())?.count ?? -1)", "-1")
+let both3 = Learner(url: nil, seed: URL(fileURLWithPath: "Sources/seed.json"))
+both3.setShared([("40720198", "TOV \"Shared\"")])
+check("shared beats built-in", both3.recall(keys: ["407201926538"], header: [])?.name ?? "-", "TOV \"Shared\"")
+both3.learnShop(keys: ["407201926538"], header: [], name: "Mine", dayFirst: nil)
+check("mine beats shared", both3.recall(keys: ["407201926538"], header: [])?.name ?? "-", "Mine")
+let box = UserDefaults(suiteName: "cheky-share-test")!; box.removePersistentDomain(forName: "cheky-share-test")
+let sharing = Share(defaults: box); var bodies: [String] = [], answer = 503
+sharing.post = { r in bodies.append(String(decoding: r.httpBody!, as: UTF8.self)); return answer }
+sharing.offer(keys: ["42435174"], name: "TOV \"Avantazh-7\"")
+check("share: off by default, nothing queued", "\(sharing.isOn) \(sharing.waiting.count) \(bodies.count)", "false 0 0")
+sharing.isOn = true
+sharing.offer(keys: ["42435174"], name: "TOV \"Avantazh-7\"")
+await sharing.flush(); check("share: kept while offline", "\(sharing.waiting.count)", "1")
+answer = 200; await sharing.flush(); check("share: sent", "\(sharing.waiting.count) \(bodies.last!.contains("42435174"))", "0 true")
+box.removePersistentDomain(forName: "cheky-share-test")
 
 // Справжні чеки (не входять у проєкт): другий аргумент — папка з 1.jpg… і expected.json
 if CommandLine.arguments.count > 2 {

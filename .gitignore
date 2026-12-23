@@ -4,6 +4,10 @@
 !/Sources/
 !/Tests/
 !/Tools/
+!/Shared/
+!/collect.sh
+!/firebase.json
+!/firestore.rules
 !/build.sh
 !/package.sh
 !/release.sh

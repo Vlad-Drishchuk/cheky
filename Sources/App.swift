@@ -4,20 +4,33 @@ import UniformTypeIdentifiers
 /// У новому SDK @State — макрос, для якого потрібен Xcode. Псевдонім бере звичайну обгортку і збирається без нього.
 typealias Local<V> = SwiftUI.State<V>
 
-// Кольори: стіл, на якому лежать чеки, термопапір і синьо-фіолетовий копірки.
+// Кольори: світлий фон, великі пастельні картки й чорні «пігулки».
 extension Color {
     static func pair(_ l: UInt32, _ d: UInt32) -> Color {
         func c(_ v: UInt32) -> NSColor { NSColor(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1) }
         return Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? c(d) : c(l) })
     }
-    static let desk = pair(0xCFD8DE, 0x20272E)
-    static let sheet = pair(0xF6F8F9, 0x2B333B)
-    static let ink = pair(0x1C2733, 0xEDF1F4)
-    static let soft = pair(0x566472, 0xA3B0BC)
-    static let line = pair(0xD5DCE1, 0x3C4650)
-    static let carbon = pair(0x4038B8, 0x9C96FF)
-    static let onCarbon = pair(0xFFFFFF, 0x15122F)
+    static func one(_ v: UInt32) -> Color { pair(v, v) }
+    static let desk = pair(0xF4F4F6, 0x111319)
+    static let sheet = pair(0xFFFFFF, 0x1D2029)
+    static let ink = pair(0x0C0E16, 0xF4F4F6)
+    static let soft = pair(0x646A78, 0xA6ACBA)
+    static let line = pair(0xCDD0D9, 0x3A3F4D)
+    static let dock = pair(0x0C0E16, 0x2C303D)
+    static let carbon = pair(0x5B3FD6, 0xB9A6FF)
     static let alert = pair(0xB3264E, 0xFF8FAC)
+    // Картки однакові в обох темах, текст на них завжди темний.
+    static let night = one(0x0C0E16)
+    static let lilac = one(0xB5A1FF)
+    static let mango = one(0xFFBE5C)
+    static let sky = one(0xA9CBFF)
+    static let pink = one(0xFBA3FF)
+}
+extension Font {
+    static func wide(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font { .system(size: size, weight: weight).width(.expanded) }
+}
+extension View {
+    func card(_ c: Color, _ pad: CGFloat = 16) -> some View { padding(pad).background(c, in: RoundedRectangle(cornerRadius: 22, style: .continuous)) }
 }
 
 /// Відірваний край чекової стрічки.
@@ -38,23 +51,44 @@ struct Torn: Shape {
     }
 }
 
+/// Головна дія: чорна «пігулка» (у темній темі біла).
 struct Solid: ButtonStyle {
+    var fill = Color.ink, text = Color.desk
     @Environment(\.isEnabled) var on
     func makeBody(configuration c: Configuration) -> some View {
-        c.label.font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.onCarbon)
-            .frame(maxWidth: .infinity).frame(height: 36)
-            .background(Color.carbon.opacity(!on ? 0.35 : c.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle())
+        c.label.font(.system(size: 13, weight: .semibold)).foregroundStyle(text)
+            .frame(maxWidth: .infinity).frame(height: 42)
+            .background(fill.opacity(!on ? 0.35 : c.isPressed ? 0.8 : 1), in: Capsule())
+            .contentShape(Capsule())
     }
 }
 struct Quiet: ButtonStyle {
-    var fill = Color.sheet
     @Environment(\.isEnabled) var on
     func makeBody(configuration c: Configuration) -> some View {
         c.label.font(.system(size: 13, weight: .medium)).foregroundStyle(Color.ink)
-            .padding(.horizontal, 12).frame(height: 30)
-            .background(fill.opacity(c.isPressed ? 0.6 : 1), in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle()).opacity(on ? 1 : 0.4)
+            .padding(.horizontal, 14).frame(height: 34)
+            .background(Color.sheet.opacity(c.isPressed ? 0.6 : 1), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.line))
+            .contentShape(Capsule()).opacity(on ? 1 : 0.4)
+    }
+}
+/// Кнопка в чорній смузі під чеком.
+struct Dock: ButtonStyle {
+    var main = false
+    @Environment(\.isEnabled) var on
+    func makeBody(configuration c: Configuration) -> some View {
+        c.label.font(.system(size: 13, weight: .medium)).foregroundStyle(main ? Color.night : .white)
+            .padding(.horizontal, 16).frame(height: 40)
+            .background(main ? Color.white : Color.white.opacity(c.isPressed ? 0.15 : 0), in: Capsule())
+            .contentShape(Capsule()).opacity(on ? 1 : 0.4)
+    }
+}
+/// Кругла кнопка на кольоровій картці.
+struct Round: ButtonStyle {
+    @Environment(\.isEnabled) var on
+    func makeBody(configuration c: Configuration) -> some View {
+        c.label.font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.night).frame(width: 28, height: 28)
+            .background(Color.white.opacity(c.isPressed ? 0.75 : 0.42), in: Circle()).contentShape(Circle()).opacity(on ? 1 : 0.45)
     }
 }
 
@@ -73,11 +107,11 @@ struct ChekyApp: App {
 
     var body: some Scene {
         Window("Чеки", id: "main") {
-            Root().environmentObject(store).frame(minWidth: 940, minHeight: 600)
+            Root().environmentObject(store).frame(minWidth: 1000, minHeight: 640)
         }
-        .defaultSize(width: 1160, height: 760)
+        .defaultSize(width: 1220, height: 800)
         .commands {
-            CommandGroup(after: .appInfo) { Button("Перевірити оновлення…") { Updates.shared.check(quiet: false) } }
+            CommandGroup(after: .appInfo) { Button("Перевірити оновлення…") { Updates.shared.check(quiet: false) }; ShareToggle() }
             CommandGroup(replacing: .newItem) {
                 Button("Додати фото…") { store.openPanel() }.keyboardShortcut("o")
             }
@@ -115,9 +149,9 @@ struct Root: View {
             if store.items.isEmpty { Empty(hovering: hovering) }
             else {
                 HStack(spacing: 0) {
-                    Sidebar().frame(width: 250)
+                    Sidebar().frame(width: 264)
                     Stage().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if let it = store.selected { Details(item: it).id(it.id).frame(width: 290) }
+                    if let it = store.selected { Details(item: it).id(it.id).frame(width: 330) }
                 }
             }
         }
@@ -126,7 +160,7 @@ struct Root: View {
         .tint(.carbon)
         .overlay {
             if hovering && !store.items.isEmpty {
-                RoundedRectangle(cornerRadius: 10).strokeBorder(Color.carbon, lineWidth: 4).padding(4).allowsHitTesting(false)
+                RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.lilac, lineWidth: 5).padding(6).allowsHitTesting(false)
             }
         }
         .onDrop(of: [.fileURL, .image, .pdf], isTargeted: $hovering) { drop($0) }
@@ -153,26 +187,74 @@ struct Empty: View {
     @EnvironmentObject var store: Store
     var hovering: Bool
     var body: some View {
-        VStack(spacing: 0) {
-            // Щілина принтера, з якої виїжджає чек.
-            Capsule().fill(Color.pair(0x1C2733, 0x0C1014)).frame(width: 350, height: 10).zIndex(1)
-            VStack(spacing: 14) {
-                Text("Киньте сюди\nфото чеків").font(.system(size: 38, weight: .heavy).width(.condensed)).foregroundStyle(Color.pair(0x1C2733, 0x1C2733)).multilineTextAlignment(.center)
-                Text("Програма обріже кожен чек, знайде дату\nй постачальника та збереже окремий PDF.")
-                    .font(.system(size: 13)).foregroundStyle(Color.pair(0x566472, 0x566472)).multilineTextAlignment(.center).lineSpacing(3)
-                Button("Вибрати фото") { store.openPanel() }.buttonStyle(Solid()).environment(\.colorScheme, .light).frame(width: 180).padding(.top, 8)
-                Text("JPG, HEIC, PNG або PDF").font(.system(size: 12)).foregroundStyle(Color.pair(0x566472, 0x566472))
+        VStack(spacing: 14) {
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Киньте сюди\nфото чеків").font(.wide(36, .bold)).lineSpacing(2).fixedSize()
+                    Text("JPG, HEIC, PNG або PDF").font(.system(size: 14)).padding(.top, 10)
+                    Button("Вибрати фото") { store.openPanel() }.buttonStyle(Solid(fill: .night, text: .white)).frame(width: 170).padding(.top, 26)
+                }
+                Spacer(minLength: 0)
             }
-            .padding(.top, hovering ? 74 : 46).padding(.bottom, 54).frame(width: 316)
-            .background(Color.pair(0xF6F8F9, 0xF6F8F9), in: Torn()).compositingGroup().offset(y: -5)
-            .shadow(color: .black.opacity(0.16), radius: 14, y: 10)
-            .animation(.snappy(duration: 0.25), value: hovering)
+            .foregroundStyle(Color.night).padding(30).frame(height: 270)
+            .background(Color.lilac, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+            .overlay(alignment: .trailing) { Shapes(lifted: hovering).frame(width: 270, height: 320).offset(x: -14, y: -16) }
+            HStack(spacing: 14) {
+                step("crop", "Обріже", "кожен чек окремо", .mango)
+                step("text.viewfinder", "Прочитає", "дату, постачальника, суму", .sky)
+                step("doc.fill", "Збереже", "PDF із датою в назві", .pink)
+            }
             if store.warmingUp {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Готую розпізнавання. Перший запуск може тривати до двох хвилин.") }
-                    .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 26)
+                    .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 8)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(width: 700).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    private func step(_ icon: String, _ title: String, _ text: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Image(systemName: icon).font(.system(size: 15, weight: .semibold)).frame(width: 34, height: 34).background(Color.white.opacity(0.42), in: Circle()).padding(.bottom, 12)
+            Text(title).font(.wide(17))
+            Text(text).font(.system(size: 13))
+        }
+        .foregroundStyle(Color.night).frame(maxWidth: .infinity, alignment: .leading).card(color, 18)
+    }
+}
+
+/// Об'ємна композиція: рулон чекової стрічки, кільце й кулі.
+struct Shapes: View {
+    var lifted: Bool
+    private func shade(_ l: UInt32, _ d: UInt32) -> LinearGradient { LinearGradient(colors: [.one(l), .one(d)], startPoint: .topLeading, endPoint: .bottomTrailing) }
+    private func ball(_ l: UInt32, _ m: UInt32, _ d: UInt32, _ s: CGFloat) -> some View {
+        Circle().fill(RadialGradient(colors: [.one(l), .one(m), .one(d)], center: .init(x: 0.34, y: 0.28), startRadius: 0, endRadius: s * 0.8)).frame(width: s, height: s)
+    }
+    var body: some View {
+        ZStack {
+            Ellipse().fill(Color.one(0x4A34A8).opacity(0.45)).frame(width: 220, height: 34).blur(radius: 14).offset(x: 6, y: 126)
+            // Чек, що звисає з рулону
+            VStack(alignment: .leading, spacing: 9) {
+                Capsule().fill(Color.night).frame(width: 62, height: 8)
+                ForEach([44, 56, 36], id: \.self) { w in
+                    HStack { Capsule().fill(Color.one(0xB9BDCB)).frame(width: CGFloat(w), height: 5); Spacer(); Capsule().fill(Color.one(0xB9BDCB)).frame(width: 16, height: 5) }
+                }
+                HStack { Spacer(); Capsule().fill(Color.one(0x7B5CF5)).frame(width: 40, height: 9) }
+            }
+            .padding(.horizontal, 14).padding(.top, 62).padding(.bottom, 26).frame(width: 118)
+            .background(LinearGradient(colors: [.one(0xC9C6DA), .white, .white], startPoint: .top, endPoint: .bottom), in: Torn(tooth: 5))
+            .shadow(color: .one(0x3A2790).opacity(0.3), radius: 10, x: 4, y: 8)
+            .rotationEffect(.degrees(-7)).offset(x: 4, y: 44)
+            // Рулон
+            ZStack {
+                Capsule().fill(shade(0xFFB02E, 0xD96F00)).frame(width: 176, height: 92)
+                Ellipse().fill(shade(0xFFC45E, 0xFF9A0F)).frame(width: 66, height: 92).offset(x: -55)
+                Ellipse().fill(shade(0xA84F00, 0xE98410)).frame(width: 26, height: 38).offset(x: -55)
+            }
+            .rotationEffect(.degrees(-16)).shadow(color: .one(0x3A2790).opacity(0.28), radius: 10, y: 8).offset(x: 4, y: lifted ? -92 : -72)
+            Circle().strokeBorder(shade(0xFFF36B, 0xE9C400), lineWidth: 19).frame(width: 72, height: 72).shadow(color: .one(0x3A2790).opacity(0.25), radius: 7, y: 6).offset(x: -78, y: lifted ? 62 : 78)
+            ball(0xA5C2C6, 0x54767E, 0x2C444C, 74).offset(x: 88, y: lifted ? 50 : 72)
+            ball(0xFFE6DA, 0xF3BFA8, 0xC98468, 40).offset(x: 52, y: 106)
+        }
+        .animation(.snappy(duration: 0.3), value: lifted).accessibilityHidden(true)
     }
 }
 
@@ -182,11 +264,10 @@ struct Sidebar: View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 2) { ForEach(store.items) { Row(item: $0).id($0.id) } }.padding(8)
+                    LazyVStack(spacing: 4) { ForEach(store.items) { Row(item: $0).id($0.id) } }.padding(10)
                 }
                 .onChange(of: store.selection) { _, id in if let id { proxy.scrollTo(id) } }
             }
-            Divider().overlay(Color.line)
             VStack(alignment: .leading, spacing: 10) {
                 if store.pending > 0 {
                     HStack(spacing: 8) {
@@ -198,8 +279,7 @@ struct Sidebar: View {
                 }
                 Button(store.unsaved.isEmpty ? "Усе збережено" : "Зберегти всі PDF (\(store.unsaved.count))") { store.save(store.unsaved) }
                     .buttonStyle(Solid()).disabled(store.unsaved.isEmpty)
-                Button { store.openPanel() } label: { Label("Додати фото", systemImage: "plus").frame(maxWidth: .infinity) }.buttonStyle(Quiet(fill: .desk))
-                Divider().overlay(Color.line)
+                Button { store.openPanel() } label: { Label("Додати фото", systemImage: "plus").frame(maxWidth: .infinity) }.buttonStyle(Quiet())
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Папка для PDF").font(.system(size: 12)).foregroundStyle(Color.soft)
                     if let f = store.folder {
@@ -207,11 +287,10 @@ struct Sidebar: View {
                             .buttonStyle(.plain).font(.system(size: 13, weight: .medium)).help("Відкрити: \(f.path)")
                     }
                     Button { store.chooseFolder() } label: { Text(store.folder == nil ? "Вибрати папку" : "Змінити папку").frame(maxWidth: .infinity) }
-                        .buttonStyle(Quiet(fill: .desk))
+                        .buttonStyle(Quiet())
                 }
             }.padding(14)
         }
-        .background(Color.sheet)
     }
 }
 
@@ -219,20 +298,20 @@ struct Row: View {
     @EnvironmentObject var store: Store
     let item: Item
     var body: some View {
-        let on = store.selection == item.id
         Button { store.editingCrop = false; store.selection = item.id } label: {
             HStack(spacing: 11) {
                 ZStack {
                     Rectangle().fill(Color.desk)
-                    if let p = item.parts[0].scan?.preview { Image(nsImage: p).resizable().scaledToFill().frame(width: 34, height: 48, alignment: .top) }
-                }.frame(width: 34, height: 48).clipped()
+                    if let p = item.parts[0].scan?.preview { Image(nsImage: p).resizable().scaledToFill().frame(width: 36, height: 46, alignment: .top) }
+                }.frame(width: 36, height: 46).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1)
                     status.font(.system(size: 12)).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(7).background(on ? Color.carbon.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
+            .padding(8).padding(.trailing, 6).foregroundStyle(on ? .white : Color.ink)
+            .background(on ? Color.dock : .clear, in: RoundedRectangle(cornerRadius: 18, style: .continuous)).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -245,15 +324,16 @@ struct Row: View {
         }
     }
     private var title: String { item.supplier.isEmpty ? (item.phase == .ready ? "Без постачальника" : item.url.lastPathComponent) : item.supplier }
+    private var on: Bool { store.selection == item.id }
     @ViewBuilder private var status: some View {
         switch item.phase {
-        case .waiting: Text("Розпізнаю").foregroundStyle(Color.soft)
-        case .failed: Text("Не відкрився").foregroundStyle(Color.alert)
+        case .waiting: Text("Розпізнаю").foregroundStyle((on ? .one(0xB4B9C6) : Color.soft))
+        case .failed: Text("Не відкрився").foregroundStyle((on ? .one(0xFF9DB5) : Color.alert))
         case .ready:
-            if item.needsDate { Text("Впишіть дату").foregroundStyle(Color.alert) }
-            else if item.checkDate { Text("\(item.dateText), перевірте").foregroundStyle(Color.alert) }
-            else if item.savedURL != nil { HStack(spacing: 4) { Text(item.dateText); Image(systemName: "checkmark") }.foregroundStyle(Color.carbon) }
-            else { Text(item.dateText).foregroundStyle(Color.soft) }
+            if item.needsDate { Text("Впишіть дату").foregroundStyle((on ? .one(0xFF9DB5) : Color.alert)) }
+            else if item.checkDate { Text("\(item.dateText), перевірте").foregroundStyle((on ? .one(0xFF9DB5) : Color.alert)) }
+            else if item.savedURL != nil { HStack(spacing: 4) { Text(item.dateText); Image(systemName: "checkmark") }.foregroundStyle((on ? .one(0xC3B3FF) : Color.carbon)) }
+            else { Text(item.dateText).foregroundStyle((on ? .one(0xB4B9C6) : Color.soft)) }
         }
     }
 }
@@ -274,15 +354,15 @@ struct Stage: View {
                                 .shadow(color: .black.opacity(0.22), radius: 12, y: 8)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else { Spacer(); Text("Позначте чек на фото").foregroundStyle(Color.soft); Spacer() }
-                        HStack(spacing: 8) {
-                            if it.parts.count > 1 {
-                                Button { store.update(it.id) { $0.at -= 1 } } label: { Image(systemName: "chevron.left") }.disabled(it.at == 0).help("Попередня сторінка")
-                                Text("Сторінка \(it.at + 1) з \(it.parts.count)").font(.system(size: 13, weight: .medium)).monospacedDigit()
-                                Button { store.update(it.id) { $0.at += 1 } } label: { Image(systemName: "chevron.right") }.disabled(it.at == it.parts.count - 1).help("Наступна сторінка").padding(.trailing, 12)
-                            }
-                            Button { store.editingCrop = true } label: { Label("Поправити обрізку", systemImage: "crop") }
+                        HStack(spacing: 2) {
+                            Button { store.editingCrop = true } label: { Label("Поправити обрізку", systemImage: "crop") }.buttonStyle(Dock(main: true))
                             Button { store.rotate(it.id) } label: { Label("Повернути", systemImage: "rotate.right") }.disabled(it.part.scan == nil)
-                        }.buttonStyle(Quiet())
+                            if it.parts.count > 1 {
+                                Button { store.update(it.id) { $0.at -= 1 } } label: { Image(systemName: "chevron.left") }.disabled(it.at == 0).help("Попередня сторінка").accessibilityLabel("Попередня сторінка")
+                                Text("\(it.at + 1) з \(it.parts.count)").font(.system(size: 13, weight: .medium)).monospacedDigit().foregroundStyle(.white).fixedSize()
+                                Button { store.update(it.id) { $0.at += 1 } } label: { Image(systemName: "chevron.right") }.disabled(it.at == it.parts.count - 1).help("Наступна сторінка").accessibilityLabel("Наступна сторінка")
+                            }
+                        }.buttonStyle(Dock()).padding(5).background(Color.dock, in: Capsule())
                     }
                 }.padding(22)
             }
@@ -392,6 +472,7 @@ struct Loupe: View {
 /// Що вже знає локальний ШІ і скільки це займає.
 struct Memory: View {
     @EnvironmentObject var store: Store
+    @Local private var explain = false
     var body: some View {
         let l = store.learned
         VStack(alignment: .leading, spacing: 4) {
@@ -404,7 +485,30 @@ struct Memory: View {
             Text("Уже знає компаній: \(store.builtIn.shops)." + (l.receipts == 0
                  ? " Далі вчиться на твоїх чеках." : " Від тебе вивчив чеків: \(l.receipts), магазинів: \(l.shops), обрізок: \(l.crops)."))
                 .font(.system(size: 12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
+            ShareToggle().font(.system(size: 12, weight: .medium)).padding(.top, 8)
+            Button("Що саме надсилається") { explain = true }.buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.carbon)
+                .popover(isPresented: $explain) { ShareInfo() }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct ShareToggle: View {
+    @ObservedObject var share = Share.shared
+    var body: some View { Toggle("Допомагати вчити загальну базу", isOn: $share.isOn) }
+}
+
+struct ShareInfo: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Лише код і назва компанії").font(.wide(15))
+            Text("Коли ви виправили постачальника і зберегли чек, програма надсилає:")
+            Text("42435174\nTOV \"Avantazh-7\"").font(.system(size: 13, weight: .semibold).monospacedDigit()).foregroundStyle(Color.night).frame(maxWidth: .infinity, alignment: .leading).card(.sky, 12)
+            Text("і випадковий номер, щоб один комп'ютер мав один голос. Як і будь-який сайт, сервер Google бачить IP-адресу.")
+            Text("Ніколи не надсилаються фото, PDF, суми, дати, призначення, картки, банківські квитанції, імена та ФОП.")
+            Text("Перевірені назви отримують усі користувачі програми.").foregroundStyle(Color.soft)
+        }
+        .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true).padding(18).frame(width: 320)
     }
 }
 
@@ -420,7 +524,7 @@ struct UpdateBanner: View {
     }
     private func bar<V: View>(_ t: String, @ViewBuilder _ action: () -> V) -> some View {
         HStack(spacing: 14) { Text(t).font(.system(size: 13, weight: .medium)); action().buttonStyle(Quiet()) }
-            .foregroundStyle(Color.onCarbon).frame(maxWidth: .infinity).padding(.vertical, 8).background(Color.carbon)
+            .foregroundStyle(Color.night).frame(maxWidth: .infinity).padding(.vertical, 8).background(Color.lilac)
     }
 }
 
@@ -430,100 +534,107 @@ struct Details: View {
     @Local private var calendarOpen = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if item.phase == .ready { fields } else { Spacer() }
-            Spacer(minLength: 16)
-            Memory()
-        }
-        .padding(20).frame(maxHeight: .infinity, alignment: .top).background(Color.sheet)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if item.phase == .ready { fields }
+                Memory().padding(.horizontal, 6).padding(.top, 10)
+            }.padding(.vertical, 14).padding(.trailing, 14)
+        }.scrollIndicators(.never)
     }
 
     @ViewBuilder private var fields: some View {
         // Дата — головне: саме так називатиметься файл.
-        label("Дата, місяць/день/рік")
-        HStack(spacing: 6) {
-            TextField("MM/DD/YY", text: Binding(get: { item.dateText }, set: { v in
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                label("Дата, місяць/день/рік")
+                Button { calendarOpen = true } label: { Image(systemName: "calendar") }.buttonStyle(Round()).help("Вибрати в календарі").accessibilityLabel("Вибрати в календарі")
+                    .popover(isPresented: $calendarOpen) {
+                        DatePicker("", selection: Binding(get: { item.date ?? Date() }, set: { d in
+                            store.update(item.id) { $0.dateText = Naming.screen.string(from: d); $0.dateEdited = true; $0.savedURL = nil }
+                            calendarOpen = false
+                        }), displayedComponents: .date).datePickerStyle(.graphical).labelsHidden().padding(12)
+                    }
+                copyIcon("date", item.date == nil ? "" : item.dateText, "Копіювати дату")
+            }
+            TextField("", text: Binding(get: { item.dateText }, set: { v in
                 guard v != item.dateText else { return }
                 store.update(item.id) { $0.dateText = v; $0.dateEdited = true; $0.savedURL = nil }
-            }))
-            .textFieldStyle(.plain).font(.system(size: 36, weight: .heavy).width(.condensed).monospacedDigit())
-            .foregroundStyle(item.date == nil ? Color.alert : Color.ink)
-            copyIcon("date", item.date == nil ? "" : item.dateText, "Копіювати дату")
-            Button { calendarOpen = true } label: { Image(systemName: "calendar").font(.system(size: 17)).frame(width: 30, height: 30).contentShape(Rectangle()) }
-                .buttonStyle(.plain).foregroundStyle(Color.carbon).help("Вибрати в календарі")
-                .popover(isPresented: $calendarOpen) {
-                    DatePicker("", selection: Binding(get: { item.date ?? Date() }, set: { d in
-                        store.update(item.id) { $0.dateText = Naming.screen.string(from: d); $0.dateEdited = true; $0.savedURL = nil }
-                        calendarOpen = false
-                    }), displayedComponents: .date).datePickerStyle(.graphical).labelsHidden().padding(12)
-                }
-        }
-        if item.needsDate { hint(item.dateText.isEmpty ? "На чеку не видно дати. Впишіть її або виберіть у календарі." : "Формат: 12/23/26") }
-        else if item.checkDate { hint("Місяць і день можна прочитати двома способами. Звірте з чеком.") }
+            }), prompt: prompt("MM/DD/YY"))
+            .textFieldStyle(.plain).font(.wide(36, .bold).monospacedDigit())
+            if item.needsDate { hint(item.dateText.isEmpty ? "На чеку не видно дати. Впишіть її або виберіть у календарі." : "Формат: 12/23/26") }
+            else if item.checkDate { hint("Місяць і день можна прочитати двома способами. Звірте з чеком.") }
+        }.foregroundStyle(Color.night).card(.lilac)
 
-        label("Постачальник").padding(.top, 18)
-        HStack(alignment: .top, spacing: 6) {
-            TextField("Назва", text: Binding(get: { item.supplier }, set: { typed in
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                label("Постачальник")
+                let c = item.reading.candidates
+                if c.count > 1 {
+                    Menu {
+                        ForEach(c, id: \.self) { n in
+                            Button(n) { store.update(item.id) { $0.supplier = n; $0.supplierEdited = true; $0.savedURL = nil } }
+                        }
+                    } label: { Image(systemName: "chevron.up.chevron.down") }
+                        .menuStyle(.button).buttonStyle(Round()).menuIndicator(.hidden).fixedSize().help("Інші назви з цього чека")
+                }
+                copyIcon("supplier", item.supplier, "Копіювати постачальника")
+            }
+            TextField("", text: Binding(get: { item.supplier }, set: { typed in
                 let v = Latin.letters(typed)
                 guard v != item.supplier else { return }
                 store.update(item.id) { $0.supplier = v; $0.supplierEdited = true; $0.savedURL = nil }
-            }), axis: .vertical)
-            .textFieldStyle(.plain).font(.system(size: 17, weight: .semibold)).lineLimit(1...4)
-            copyIcon("supplier", item.supplier, "Копіювати постачальника")
-            let c = item.reading.candidates
-            if c.count > 1 {
-                Menu {
-                    ForEach(c, id: \.self) { n in
-                        Button(n) { store.update(item.id) { $0.supplier = n; $0.supplierEdited = true; $0.savedURL = nil } }
-                    }
-                } label: { Image(systemName: "chevron.up.chevron.down") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Інші назви з цього чека")
-            }
-        }
+            }), prompt: prompt("Назва"), axis: .vertical)
+            .textFieldStyle(.plain).font(.wide(17)).lineLimit(1...4)
+        }.foregroundStyle(Color.night).card(.mango)
 
-        label("Сума, грн").padding(.top, 18)
-        HStack(spacing: 6) {
-            TextField("0.00", text: Binding(get: { item.amount }, set: { typed in
-                let v = typed.replacingOccurrences(of: ",", with: ".")
-                guard v != item.amount else { return }
-                store.update(item.id) { $0.amount = v; $0.amountEdited = true }
-            })).textFieldStyle(.plain).font(.system(size: 17, weight: .semibold).monospacedDigit())
-            copyIcon("amount", item.amount, "Копіювати суму")
-        }
-        if item.checkAmount { hint("На чеку є різні суми. Звірте з чеком.") }
-
-        label("Призначення для звіту").padding(.top, 18)
-        HStack(alignment: .top, spacing: 6) {
-            TextField("Наприклад, club supplies", text: Binding(get: { item.purpose }, set: { v in
-                guard v != item.purpose else { return }
-                store.update(item.id) { $0.purpose = v; $0.purposeEdited = true }
-            }), axis: .vertical).textFieldStyle(.plain).font(.system(size: 14, weight: .medium)).lineLimit(1...3)
-            copyIcon("purpose", item.purpose, "Копіювати призначення")
-        }
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) { label("Сума, грн"); copyIcon("amount", item.amount, "Копіювати суму") }
+                TextField("", text: Binding(get: { item.amount }, set: { typed in
+                    let v = typed.replacingOccurrences(of: ",", with: ".")
+                    guard v != item.amount else { return }
+                    store.update(item.id) { $0.amount = v; $0.amountEdited = true }
+                }), prompt: prompt("0.00")).textFieldStyle(.plain).font(.wide(17).monospacedDigit())
+                if item.checkAmount { hint("Суми різні. Звірте з чеком.") }
+                Spacer(minLength: 0)
+            }.foregroundStyle(Color.night).frame(maxWidth: .infinity, maxHeight: .infinity).card(.sky, 14)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) { label("Призначення"); copyIcon("purpose", item.purpose, "Копіювати призначення") }
+                TextField("", text: Binding(get: { item.purpose }, set: { v in
+                    guard v != item.purpose else { return }
+                    store.update(item.id) { $0.purpose = v; $0.purposeEdited = true }
+                }), prompt: prompt("club supplies"), axis: .vertical).textFieldStyle(.plain).font(.system(size: 15, weight: .semibold)).lineLimit(1...3)
+                Spacer(minLength: 0)
+            }.foregroundStyle(Color.night).frame(maxWidth: .infinity, maxHeight: .infinity).card(.pink, 14)
+        }.fixedSize(horizontal: false, vertical: true)
 
         Button { store.copyReport([item], as: "row") } label: {
             Label(store.copied == "row" ? "Скопійовано" : "Копіювати для звіту", systemImage: store.copied == "row" ? "checkmark" : "tablecells")
         }
-        .buttonStyle(Solid()).disabled(item.date == nil).padding(.top, 18).help("Дата, постачальник, призначення, Y: одразу на чотири колонки таблиці")
+        .buttonStyle(Solid()).disabled(item.date == nil).padding(.top, 4).help("Дата, постачальник, призначення, Y: одразу на чотири колонки таблиці")
         if store.reportItems.count > 1 {
-            Button(store.copied == "all" ? "Скопійовано" : "Копіювати всі чеки (\(store.reportItems.count))") { store.copyReport(store.reportItems, as: "all") }
-                .buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.carbon).padding(.top, 8)
+            Button { store.copyReport(store.reportItems, as: "all") } label: {
+                Text(store.copied == "all" ? "Скопійовано" : "Копіювати всі чеки (\(store.reportItems.count))").frame(maxWidth: .infinity)
+            }.buttonStyle(Quiet())
         }
 
-        label("Файл").padding(.top, 18)
-        if let u = item.savedURL {
-            Text(Naming.shown(u)).font(.system(size: 14, weight: .medium)).textSelection(.enabled)
-            Button("Показати у Finder") { NSWorkspace.shared.activateFileViewerSelecting([u]) }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.carbon).padding(.top, 4)
-        } else {
-            Text(item.date.map { Naming.title($0, item.supplier) + ".pdf" } ?? "Спершу потрібна дата").font(.system(size: 14, weight: .medium)).fixedSize(horizontal: false, vertical: true)
-            Button("Зберегти лише цей") { store.save([item]) }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.carbon).disabled(item.date == nil || item.scans.isEmpty).padding(.top, 4)
-        }
+        VStack(alignment: .leading, spacing: 4) {
+            if let u = item.savedURL {
+                Text(Naming.shown(u)).font(.system(size: 13, weight: .medium)).textSelection(.enabled)
+                Button("Показати у Finder") { NSWorkspace.shared.activateFileViewerSelecting([u]) }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.carbon)
+            } else {
+                Text(item.date.map { Naming.title($0, item.supplier) + ".pdf" } ?? "Спершу потрібна дата").font(.system(size: 13, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                Button("Зберегти лише цей") { store.save([item]) }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.carbon).disabled(item.date == nil || item.scans.isEmpty)
+            }
+        }.padding(.horizontal, 6).padding(.top, 8)
     }
     private func copyIcon(_ what: String, _ text: String, _ help: String) -> some View {
-        Button { store.copy(text, as: what) } label: {
-            Image(systemName: store.copied == what ? "checkmark" : "doc.on.doc").font(.system(size: 14)).frame(width: 26, height: 24).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(Color.carbon).disabled(text.isEmpty).help(help).accessibilityLabel(help)
+        Button { store.copy(text, as: what) } label: { Image(systemName: store.copied == what ? "checkmark" : "doc.on.doc") }
+            .buttonStyle(Round()).disabled(text.isEmpty).help(help).accessibilityLabel(help)
     }
-    private func label(_ s: String) -> some View { Text(s).font(.system(size: 12)).foregroundStyle(Color.soft).padding(.bottom, 5) }
-    private func hint(_ s: String) -> some View { Text(s).font(.system(size: 12)).foregroundStyle(Color.alert).padding(.top, 4).fixedSize(horizontal: false, vertical: true) }
+    private func prompt(_ s: String) -> Text { Text(s).foregroundStyle(Color.night.opacity(0.3)) }
+    private func label(_ s: String) -> some View { Text(s).font(.system(size: 12, weight: .medium)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading) }
+    private func hint(_ s: String) -> some View {
+        Label(s, systemImage: "exclamationmark.circle.fill").font(.system(size: 12, weight: .medium)).padding(.top, 2).fixedSize(horizontal: false, vertical: true)
+    }
 }

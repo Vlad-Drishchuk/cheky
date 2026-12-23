@@ -55,12 +55,18 @@ final class Store: ObservableObject {
     init() {
         learned = learner.summary
         if let p = UserDefaults.standard.string(forKey: "folder"), FileManager.default.fileExists(atPath: p) { folder = URL(fileURLWithPath: p) }
+        loadShared()
         // Перший запуск: macOS готує модель розпізнавання близько хвилини, тож починаємо одразу.
         queue.async {
             if let c = CGContext(data: nil, width: 900, height: 900, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let img = c.makeImage() { _ = try? OCR.read(img) }
             DispatchQueue.main.async { self.warmingUp = false }
         }
+    }
+
+    private func loadShared() {
+        Share.load(into: { self.learner }) { self.objectWillChange.send() }
+        Task { await Share.shared.flush() }
     }
 
     var learnedSize: String { ByteCountFormatter.string(fromByteCount: Int64(learner.bytes), countStyle: .file) }
@@ -290,6 +296,7 @@ final class Store: ObservableObject {
             return hit == nil && h.day == c.month && h.month == c.day && $0.dayFirst != nil
         }
         learner.learnShop(keys: r.keys, header: r.header, name: it.supplier, dayFirst: swapped.map { !$0.dayFirst! } ?? hit?.dayFirst, purpose: it.purpose)
+        if it.supplierEdited, !Share.isBank(it.scans.flatMap(\.rows)) { Share.shared.offer(keys: r.keys, name: it.supplier) }
         learner.learnDate(r.dateHits, truth: date)
         for p in it.parts where !p.cropEdited { learner.learnCrop(p.candidates, truth: p.quad) }
         learner.noteConfirmed()
@@ -305,5 +312,6 @@ final class Store: ObservableObject {
         try? FileManager.default.removeItem(at: Learner.defaultURL)
         learner = Learner(url: Learner.defaultURL, seed: Bundle.main.url(forResource: "seed", withExtension: "json"))
         learned = learner.summary
+        loadShared()
     }
 }
