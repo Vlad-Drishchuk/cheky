@@ -1,0 +1,179 @@
+import AppKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
+import PDFKit
+
+let full: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "MM/dd/yyyy"; return f }()
+var failed = 0
+func check(_ name: String, _ got: String, _ want: String) {
+    let ok = got == want
+    if !ok { failed += 1 }
+    print(ok ? "ok  " : "FAIL", name, ok ? "" : "| got: \(got) | want: \(want)")
+}
+let now = Naming.parse("12/23/2026")!
+let ua = "Дякуємо за покупку"
+let fresh = Learner(url: nil)
+func d(_ rows: [String], qr: [String] = []) -> String { let r = Parser.parse(rows, qr: qr, learner: fresh, now: now); return r.date.map { full.string(from: $0) + (r.dateIsUncertain ? "?" : "") } ?? "-" }
+check("worn dots", d([ua, "ЧЕК 0048724 18 12-2026 18:34:18"]), "12/18/2026")
+check("dash time", d([ua, "36874 19.12.2026 09-48-56"]), "12/19/2026")
+check("qr wins", d([ua, "10.12.2026 10:00"], qr: ["https://cabinet.tax.gov.ua/cashreg/check?id=1&date=20261211&time=100000&fn=3001235445&sm=5"]), "12/11/2026")
+check("ua dots", d([ua, "23.12.2026 14:05:11"]), "12/23/2026")
+check("ua ambiguous is day-first", d([ua, "05-03-2026 10:00"]), "03/05/2026")
+check("short year", d([ua, "Дата 01.02.26"]), "02/01/2026")
+check("us", d(["WALMART", "12/05/2026 10:22"]), "12/05/2026?")
+check("us sure", d(["WALMART", "11/25/2026"]), "11/25/2026")
+check("iso", d(["2026-07-09"]), "07/09/2026")
+check("ua words", d(["9 липня 2026 р."]), "07/09/2026")
+check("en words", d(["Jul 9, 2026"]), "07/09/2026")
+check("glued time", d([ua, "23.12.202614:05"]), "12/23/2026")
+check("prefers purchase date", d([ua, "Ліцензія дійсна з 01.01.2025", "Дата 20.12.2026"]), "12/20/2026")
+check("no date", d([ua, "Сума 125.50", "тел 044-12-12-123"]), "-")
+check("bad manual", Naming.parse("13/40/2026") == nil ? "nil" : "date", "nil")
+func s(_ r: [String]) -> String { Parser.suppliers(r).first ?? "-" }
+check("legal", s(["АТБ", "ТОВ \"АТБ-МАРКЕТ\"", "м. Київ"]), "ТОВ \"АТБ-МАРКЕТ\"")
+check("latin twins", s(["TOB \"Сільпо-Фуд\""]), "ТОВ \"Сільпо-Фуд\"")
+check("long form", s(["ТОВАРИСТВО З ОБМЕЖЕНОЮ", "ВІДПОВІДАЛЬНІСТЮ", "\"ЕПІЦЕНТР К\"", "вул. Берковецька"]), "ТОВ \"ЕПІЦЕНТР К\"")
+check("fop", s(["ФОП Коваленко Олена Іванівна", "Кав'ярня"]), "ФОП Коваленко Олена Іванівна")
+check("plain", s(["Welcome", "TRADER JOE'S", "123 Main Street"]), "TRADER JOE'S")
+
+// MARK: Синтетичні фото
+let out = URL(fileURLWithPath: CommandLine.arguments[1])
+try! FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+let ciCtx = CIContext()
+
+func paper(_ lines: [String], width: CGFloat = 760) -> CGImage {
+    let lh: CGFloat = 46, h = CGFloat(lines.count) * lh + 110
+    let c = CGContext(data: nil, width: Int(width), height: Int(h), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    c.setFillColor(CGColor(srgbRed: 0.95, green: 0.95, blue: 0.93, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: width, height: h))
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+    let font = NSFont(name: "Menlo", size: 27)!
+    for (i, l) in lines.enumerated() {
+        let p = NSMutableParagraphStyle(); p.alignment = i < 4 ? .center : .left
+        (l as NSString).draw(in: CGRect(x: 40, y: h - 60 - CGFloat(i + 1) * lh, width: width - 80, height: lh),
+                             withAttributes: [.font: font, .paragraphStyle: p, .foregroundColor: NSColor(white: 0.15, alpha: 1)])
+    }
+    return c.makeImage()!
+}
+
+/// quads — у пікселях сцени, tl tr br bl.
+func scene(_ name: String, _ items: [(CGImage, [CGPoint])], bg: (CGFloat, CGFloat, CGFloat)) -> URL {
+    let size = CGRect(x: 0, y: 0, width: 3000, height: 4000)
+    let noise = CIFilter.randomGenerator().outputImage!.transformed(by: .init(scaleX: 9, y: 2))
+        .applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 0.10, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0.10, y: 0, z: 0, w: 0), "inputBVector": CIVector(x: 0.08, y: 0, z: 0, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputBiasVector": CIVector(x: bg.0, y: bg.1, z: bg.2, w: 1)])
+    var img = noise.cropped(to: size)
+    for (p, q) in items {
+        let f = CIFilter.perspectiveTransform()
+        f.inputImage = CIImage(cgImage: p); f.topLeft = q[0]; f.topRight = q[1]; f.bottomRight = q[2]; f.bottomLeft = q[3]
+        let r = f.outputImage!
+        let shadow = r.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0.45)])
+            .transformed(by: .init(translationX: 14, y: -18)).applyingGaussianBlur(sigma: 18)
+        img = r.composited(over: shadow.composited(over: img))
+    }
+    img = img.applyingGaussianBlur(sigma: 1).cropped(to: size)
+    let url = out.appendingPathComponent(name + ".jpg")
+    try! ciCtx.writeJPEGRepresentation(of: img, to: url, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+    return url
+}
+func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { .init(x: x, y: y) }
+
+let goods = ["Хліб житній           32,50", "Молоко 2,5%           48,90", "Сир твердий 200г     129,00", "Яблука 1,2 кг         41,30", "--------------------------", "СУМА                 251,70", "ПДВ А 20%             41,95"]
+let silpo = paper(["ТОВ \"СІЛЬПО-ФУД\"", "Магазин Сільпо", "м. Київ, вул. Хрещатик, 12", "ПН 407201926538"] + goods + ["ЧЕК № 000123", "19.12.2026 18:42:07", "ФІСКАЛЬНИЙ ЧЕК"])
+let atb = paper(["ТОВ \"АТБ-МАРКЕТ\"", "Продукти", "м. Дніпро, просп. Поля, 40", "ПН 304872104175"] + goods + ["05.12.2026 09:15:44", "ФІСКАЛЬНИЙ ЧЕК"])
+let fop = paper(["Кав'ярня Зерно", "ФОП Коваленко О. І.", "м. Львів, вул. Руська, 3", "ІПН 2938475610"] + goods + ["Дата: 21.12.2026  Час: 08:30", "ФІСКАЛЬНИЙ ЧЕК"])
+let us = paper(["OFFICE DEPOT", "Store 2231", "1200 Main Street, Austin TX", "Tel 512-555-0142", "Copy paper            24.99", "Black pens             8.49", "Stapler               15.00", "Subtotal              48.48", "Sales tax              4.00", "TOTAL                 52.48", "11/28/2026 3:12 PM", "Thank you for shopping"])
+
+// MARK: Навчання
+do {
+    let file = out.appendingPathComponent("learn-\(UUID().uuidString).json")
+    let l = Learner(url: file)
+    let rows = ["ROSHEN", "Магазин", "ПН 228739626104", "Дата 05.03.2026"]
+    l.learnShop(keys: Parser.keys(rows, qr: []), header: rows, name: "Рошен", dayFirst: nil)
+    let again = Learner(url: file) // з диска
+    let r = Parser.parse(["R0SHEN", "ПН 228739626184"], learner: again, now: now)
+    check("learns supplier, tolerates one wrong digit", r.supplier, "Рошен")
+    check("unknown shop untouched", Parser.parse(["NOVUS", "ПН 111122223333"], learner: again, now: now).supplier, "NOVUS")
+
+    let two = ["Замовлення 01.12.2026 10:00", "Відвантажено 04.12.2026"]
+    let hits = Parser.dates(two, now: now)
+    let before = full.string(from: hits[l.pickDate(hits.map(\.features))].date)
+    for _ in 0..<8 { l.learnDate(hits, truth: Naming.parse("12/04/2026")!) }
+    let after = full.string(from: hits[l.pickDate(hits.map(\.features))].date)
+    check("learns date", before + ">" + after, "12/01/2026>12/04/2026")
+
+    let a = Quad(rect: CGRect(x: 0.2, y: 0.1, width: 0.5, height: 0.8)), b = Quad(rect: CGRect(x: 0.3, y: 0.2, width: 0.3, height: 0.6))
+    let c = [Candidate(quad: a, features: [1, 0, 0, 1, 1, 1]), Candidate(quad: b, features: [0, 1, 0, 1, 1, 0.45])]
+    let p0 = l.pickCrop(c)
+    for _ in 0..<8 { l.learnCrop(c, truth: Quad(rect: CGRect(x: 0.29, y: 0.2, width: 0.32, height: 0.6))) }
+    check("learns crop", "\(p0)>\(l.pickCrop(c))", "0>1")
+    let truth = Quad(rect: CGRect(x: 0.29, y: 0.2, width: 0.32, height: 0.6))
+    check("learns margin", l.adjust(b).overlap(truth) > b.overlap(truth) ? "closer" : "not closer", "closer")
+}
+
+func run(_ name: String, _ url: URL, _ want: [String], _ l: Learner = fresh) {
+    let t = Date()
+    let img = try! Imaging.load(url)
+    let found = Imaging.findReceipts(img, learner: l)
+    let scans = found.map { try! Imaging.scan(img, quad: $0.quad, learner: l) }
+    let got = scans.map { "\($0.reading.supplier) \($0.reading.date.map(full.string) ?? "-")" }
+    check("photo \(name)", got.joined(separator: " | "), want.joined(separator: " | "))
+    print("     ", String(format: "%.1fs", Date().timeIntervalSince(t)), "turns", scans.map(\.turns), "area", found.map { String(format: "%.2f", $0.quad.area) }, "candidates", found.map(\.candidates.count))
+    for (i, s) in scans.enumerated() { try! s.jpeg.write(to: out.appendingPathComponent("crop-\(name)-\(i).jpg")) }
+}
+let wood: (CGFloat, CGFloat, CGFloat) = (0.33, 0.22, 0.15), grey: (CGFloat, CGFloat, CGFloat) = (0.42, 0.44, 0.47)
+run("tilted", scene("tilted", [(silpo, [P(820, 3500), P(2250, 3340), P(2130, 1050), P(560, 1220)])], bg: wood), ["ТОВ \"СІЛЬПО-ФУД\" 12/19/2026"])
+run("two", scene("two", [(atb, [P(230, 3300), P(1380, 3380), P(1420, 1400), P(200, 1380)]), (fop, [P(1660, 3450), P(2800, 3350), P(2780, 1420), P(1640, 1460)])], bg: grey), ["ТОВ \"АТБ-МАРКЕТ\" 12/05/2026", "ФОП Коваленко О. І 12/21/2026"])
+run("sideways", scene("sideways", [(us, [P(2700, 2900), P(2650, 1200), P(300, 1250), P(330, 2850)])], bg: grey), ["OFFICE DEPOT 11/28/2026"])
+run("upsidedown", scene("upsidedown", [(fop, [P(2250, 900), P(800, 940), P(760, 3300), P(2230, 3280)])], bg: wood), ["ФОП Коваленко О. І 12/21/2026"])
+
+// PDF і назви
+let dir = out.appendingPathComponent("pdf-\(UUID().uuidString)"); try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+let sc = try! Imaging.scan(silpo, quad: .full, learner: fresh)
+for _ in 0..<2 { try! Imaging.pdf([sc], title: "t").write(to: Naming.freeURL(for: now, in: dir)) }
+let names = try! FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
+check("pdf names", names.joined(separator: ","), "12:23:26 2.pdf,12:23:26.pdf")
+let pdfURL = dir.appendingPathComponent("12:23:26.pdf")
+let doc = PDFDocument(url: pdfURL)!
+check("pdf pages", "\(doc.pageCount)", "1")
+check("pdf text", (doc.string ?? "").contains("19.12.2026") ? "yes" : "no", "yes")
+let back = try! Imaging.load(pdfURL, page: 0)
+check("pdf as input", Imaging.findReceipts(back, learner: fresh).map { full.string(from: try! Imaging.scan(back, quad: $0.quad, learner: fresh).reading.date ?? .distantPast) }.joined(), "12/19/2026")
+
+check("shown like Finder", Naming.shown(pdfURL), "12/23/26.pdf")
+check("short date", Naming.screen.string(from: Naming.parse("3/5/26")!) + " " + Naming.screen.string(from: Naming.parse("12/23/2026")!), "03/05/26 12/23/26")
+
+// Багатосторінкові PDF
+func groupsOf(_ u: URL, _ l: Learner = fresh) -> String {
+    try! Imaging.receipts(in: u, learner: l).map { g in
+        let r = Imaging.read(g.map { $0.scan! }, learner: l)
+        for (i, p) in g.enumerated() { try! p.scan!.jpeg.write(to: out.appendingPathComponent("page-\(u.deletingPathExtension().lastPathComponent)-\(i).jpg")) }
+        return "\(g.count)p \(r.supplier) \(r.date.map(full.string) ?? "-")"
+    }.joined(separator: " | ")
+}
+func write(_ name: String, _ images: [CGImage]) -> URL {
+    let u = dir.appendingPathComponent(name)
+    try! Imaging.pdf(images.map { Scan(jpeg: try! Imaging.jpeg($0), preview: NSImage(), turns: 0, words: [], rows: [], codes: [], reading: Reading()) }, title: "t").write(to: u)
+    return u
+}
+check("two receipts in one pdf stay separate", groupsOf(write("two.pdf", [atb, fop])), "1p ТОВ \"АТБ-МАРКЕТ\" 12/05/2026 | 1p ФОП Коваленко О. І 12/21/2026")
+let top = paper(["ТОВ \"СІЛЬПО-ФУД\"", "Магазин Сільпо", "м. Київ, вул. Хрещатик, 12", "ПН 407201926538"] + goods), tail = paper(["ФН ПРРО 4001127066", "ЧЕК № 123", "ЧАС 11:45:32 19.10.2026", "ФІСКАЛЬНИЙ ЧЕК"])
+check("one receipt on two pages is joined", groupsOf(write("long.pdf", [top, tail])), "2p ТОВ \"СІЛЬПО-ФУД\" 10/19/2026")
+let both = try! Imaging.receipts(in: write("again.pdf", [top, tail]), learner: fresh)[0].map { $0.scan! }
+check("joined pdf keeps pages", "\(PDFDocument(data: try! Imaging.pdf(both, title: "t"))!.pageCount)", "2")
+if CommandLine.arguments.count > 3 {
+    for (f, w) in zip(CommandLine.arguments[3...], ["2p ТОВ \"Сільпо-Фуд\" 10/19/2026", "2p ТОВ \"Сільпо-Фуд\" 12/17/2026"]) { check("real pdf", groupsOf(URL(fileURLWithPath: f)).replacingOccurrences(of: "ФУд", with: "Фуд"), w) }
+}
+
+// Справжні чеки (не входять у проєкт): другий аргумент — папка з 1.jpg… і expected.json
+if CommandLine.arguments.count > 2 {
+    let real = URL(fileURLWithPath: CommandLine.arguments[2])
+    let seeded = Learner(url: nil, seed: URL(fileURLWithPath: "Sources/seed.json"))
+    let want = try! JSONDecoder().decode([String].self, from: Data(contentsOf: real.appendingPathComponent("expected.json")))
+    for (i, w) in want.enumerated() {
+        let u = real.appendingPathComponent("\(i + 1).jpg"), img = try! Imaging.load(u)
+        let r = try! Imaging.scan(img, quad: Imaging.findReceipts(img, learner: fresh)[0].quad, learner: fresh).reading
+        print("     без навчання:", r.supplier, "|", r.date.map(full.string) ?? "-", "| ключі", r.keys)
+        run("real\(i + 1)", u, [w], seeded)
+    }
+    run("pair", real.appendingPathComponent("pair.jpg"), [want[4], want[5]], seeded)
+}
+print(failed == 0 ? "ALL OK" : "\(failed) FAILED"); exit(failed == 0 ? 0 : 1)

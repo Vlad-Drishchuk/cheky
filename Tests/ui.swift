@@ -1,0 +1,58 @@
+import AppKit
+import SwiftUI
+// Проганяє справжнє вікно програми у фоні: додати → обрізати вручну → зберегти → перевірити навчання.
+@main struct UITest {
+    @MainActor static func main() async {
+        let out = URL(fileURLWithPath: CommandLine.arguments[1]), files = CommandLine.arguments.dropFirst(2).map { URL(fileURLWithPath: $0) }
+        let pdfs = out.appendingPathComponent("pdfs-\(UUID().uuidString)")
+        try! FileManager.default.createDirectory(at: pdfs, withIntermediateDirectories: true)
+        Learner.defaultURL = pdfs.appendingPathComponent("learning.json")
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let store = Store.shared
+        let host = NSHostingView(rootView: Root().environmentObject(store))
+        let win = NSWindow(contentRect: .init(x: 0, y: 0, width: 1160, height: 740), styleMask: [.titled], backing: .buffered, defer: false)
+        win.contentView = host
+        func shot(_ name: String, dark: Bool = false) async {
+            win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            try? await Task.sleep(for: .milliseconds(900))
+            host.layoutSubtreeIfNeeded()
+            let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try! rep.representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent(name + ".png"))
+        }
+        func settle() async { repeat { try? await Task.sleep(for: .milliseconds(200)) } while store.pending > 0 || store.warmingUp }
+        await shot("a-empty", dark: true)
+        store.folder = pdfs
+        store.add(Array(files))
+        await settle()
+        for i in store.items { print(i.url.lastPathComponent, "|", i.supplier, "|", i.dateText, i.checkDate ? "?" : "") }
+        store.selection = store.items[4].id
+        await shot("b-list")
+        await shot("c-list-dark", dark: true)
+        store.editingCrop = true
+        await shot("d-crop")
+        let id = store.items[4].id
+        var q = store.items[4].part.quad; q.tl.x += 0.01; q.bl.x += 0.01
+        store.applyCrop(id, q); await settle()
+        print("розмір:", store.learnedSize)
+        Updates.shared.state = .available("1.2")
+        store.selection = store.items.last!.id
+        await shot("f-pages")
+        Updates.shared.state = .none
+        store.selection = id
+        print("після обрізки:", store.selected!.supplier, store.selected!.dateText, "обрізок вивчено:", store.learned.crops)
+        store.rotate(id); await settle(); print("поворот:", store.selected!.part.scan!.turns, Int(store.selected!.part.scan!.preview.size.width), "x", Int(store.selected!.part.scan!.preview.size.height))
+        for _ in 0..<3 { store.rotate(id); await settle() }
+        store.copySupplier(id); print("буфер:", NSPasteboard.general.string(forType: .string) ?? "-")
+        store.update(store.items[0].id) { $0.supplier = "Sinsay"; $0.supplierEdited = true }
+        store.update(store.items[1].id) { $0.dateText = ""; $0.dateEdited = true }
+        store.save(store.unsaved)
+        await shot("e-saved")
+        print("повідомлення:", store.notice ?? "-", "| вибрано:", store.selected!.url.lastPathComponent)
+        print(try! FileManager.default.contentsOfDirectory(atPath: pdfs.path).sorted())
+        store.add([files[0]]); await settle()
+        print("вивчена назва:", store.items.last!.supplier)
+        UserDefaults.standard.removeObject(forKey: "folder")
+        exit(0)
+    }
+}

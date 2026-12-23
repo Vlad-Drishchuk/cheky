@@ -1,0 +1,20 @@
+# Дозволено лише код. Чеки, PDF і все інше в репозиторій не потрапляє.
+/*
+!/.gitignore
+!/Sources/
+!/Tests/
+!/Tools/
+!/build.sh
+!/package.sh
+!/release.sh
+!/test.sh
+!/VERSION
+!/REPO
+!/UPDATE_KEY.pub
+!/README.md
+.DS_Store
+*.pdf
+*.jpg
+*.jpeg
+*.png
+*.heic
