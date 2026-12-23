@@ -8,6 +8,7 @@
 !/package.sh
 !/release.sh
 !/test.sh
+!/install.sh
 !/VERSION
 !/REPO
 !/UPDATE_KEY.pub

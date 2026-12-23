@@ -20,7 +20,17 @@ final class Learner {
     // Ознаки рамки: [сегментація, прямокутник, рамка по тексту, впевненість, частка тексту всередині, відносна площа]
     static let cropStart: [Double] = [1.6, 1.0, -1.0, 1.0, 4.0, 1.0]
     // Ознаки дати: [повний рік, поруч час, слово «дата», стороннє слово, низ чека, з QR]
-    static let dateStart: [Double] = [1, 3, 3, -5, 0.2, 10]
+    static let dateStart: [Double] = [1, 3, 3, -9, 0.2, 10]
+
+    /// Знання, з якими програма встановлюється. Твоє власне навчання завжди важливіше.
+    struct Base: Codable {
+        var shops: [Shop] = []
+        var dateExamples: [Example] = []
+        var cropExamples: [Example] = []
+        var margins: [[Double]] = []
+    }
+    private var base = Base()
+    var builtIn: (shops: Int, examples: Int) { (base.shops.count, base.dateExamples.count + base.cropExamples.count) }
 
     private var state = State()
     private let url: URL?
@@ -29,7 +39,9 @@ final class Learner {
     init(url: URL?, seed: URL? = nil) {
         self.url = url
         if let url, let d = try? Data(contentsOf: url), let s = try? JSONDecoder().decode(State.self, from: d) { state = s }
-        else if let seed, let d = try? Data(contentsOf: seed), let s = try? JSONDecoder().decode([Shop].self, from: d) { state.shops = s }
+        if let seed, let d = try? Data(contentsOf: seed), let b = try? JSONDecoder().decode(Base.self, from: d) { base = b }
+        state.cropW = Self.fit(Self.cropStart, base.cropExamples + state.cropExamples)
+        state.dateW = Self.fit(Self.dateStart, base.dateExamples + state.dateExamples)
     }
     static var defaultURL: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Cheky")
@@ -76,7 +88,7 @@ final class Learner {
     func adjust(_ q: Quad) -> Quad {
         locked {
             // Невеликий запас, щоб не зачепити крайні рядки; далі він підлаштовується під тебе.
-            let m = state.margins, start = [0.004, 0.004, 0.005, 0.008]
+            let m = base.margins + state.margins, start = [0.004, 0.004, 0.005, 0.008]
             return q.expanded((0..<4).map { i in
                 max(-0.05, min(0.05, (start[i] * 2 + m.reduce(0) { $0 + $1[i] }) / Double(m.count + 2)))
             })
@@ -91,7 +103,7 @@ final class Learner {
             let best = overlaps.indices.max { overlaps[$0] < overlaps[$1] }!
             guard overlaps[best] > 0.5 else { return }
             state.cropExamples = Array((state.cropExamples + [Example(x: c.map(\.features), best: best)]).suffix(300))
-            state.cropW = Self.fit(Self.cropStart, state.cropExamples)
+            state.cropW = Self.fit(Self.cropStart, base.cropExamples + state.cropExamples)
             if overlaps[best] > 0.8 { state.margins = Array((state.margins + [c[best].quad.margins(to: truth)]).suffix(60)) }
             save()
         }
@@ -105,7 +117,7 @@ final class Learner {
         guard hits.count > 1, let best = hits.firstIndex(where: { Parser.calendar.isDate($0.date, inSameDayAs: truth) }) else { return }
         locked {
             state.dateExamples = Array((state.dateExamples + [Example(x: hits.map(\.features), best: best)]).suffix(300))
-            state.dateW = Self.fit(Self.dateStart, state.dateExamples)
+            state.dateW = Self.fit(Self.dateStart, base.dateExamples + state.dateExamples)
             save()
         }
     }
@@ -114,7 +126,15 @@ final class Learner {
 
     func recall(keys: [String], header: [String]) -> Shop? {
         locked {
-            if let s = state.shops.last(where: { s in s.keys.contains { k in keys.contains { Self.sameKey(k, $0) } } }) { return s }
+            // Номери йдуть за важливістю. Якщо номер бачили в різних назвах, він спільний (банк, посередник) і нічого не доводить.
+            for shops in [state.shops, base.shops] {
+                for (i, k) in keys.enumerated() {
+                    let hits = shops.filter { s in s.keys.contains { Self.sameKey($0, k) } }
+                    guard let last = hits.last else { continue }
+                    if let own = hits.last(where: { $0.keys.first.map { Self.sameKey($0, k) } ?? false }), i == 0 { return own }
+                    if Set(hits.map(\.name)).count == 1 { return last }
+                }
+            }
             let mine = Self.grams(header)
             guard mine.count > 25 else { return nil }
             let scored = state.shops.map { s -> (Shop, Double) in
@@ -131,8 +151,10 @@ final class Learner {
         locked {
             var shop = Shop(keys: keys, header: header, name: name, dayFirst: dayFirst)
             state.shops.removeAll { s in
-                guard s.keys.contains(where: { k in keys.contains { Self.sameKey(k, $0) } }) else { return false }
-                if s.name == name { shop.keys = Array(Set(shop.keys + s.keys)).sorted(); shop.dayFirst = dayFirst ?? s.dayFirst }
+                let shared = s.keys.filter { k in keys.contains { Self.sameKey(k, $0) } }.count
+                let samePrimary = zip(s.keys.prefix(1), keys.prefix(1)).contains { Self.sameKey($0, $1) }
+                guard samePrimary || shared >= 2 else { return false }
+                if s.name == name { shop.keys += s.keys.filter { !shop.keys.contains($0) }; shop.dayFirst = dayFirst ?? s.dayFirst }
                 return true
             }
             state.shops = Array((state.shops + [shop]).suffix(2000))
@@ -142,7 +164,10 @@ final class Learner {
 
     /// Одна хибно прочитана цифра в 12-значному номері не заважає впізнати магазин.
     static func sameKey(_ a: String, _ b: String) -> Bool {
-        a == b || (a.count == 12 && b.count == 12 && zip(a, b).filter { $0 != $1 }.count == 1)
+        if a == b { return true }
+        // Код ЄДРПОУ (8 цифр) і податковий номер (12) однієї фірми мають спільні перші 7 цифр.
+        if min(a.count, b.count) == 8, max(a.count, b.count) == 12 { return a.prefix(7) == b.prefix(7) }
+        return a.count == 12 && b.count == 12 && zip(a, b).filter { $0 != $1 }.count == 1
     }
     private static func grams(_ rows: [String]) -> Set<String> {
         var out = Set<String>()

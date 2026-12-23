@@ -16,5 +16,5 @@ cp "Чеки.dmg" "$T/Cheky.dmg"
 U="https://github.com/$REPO/releases/download/v$V"
 echo "{\"tag_name\":\"v$V\",\"assets\":[{\"name\":\"Cheky.zip\",\"browser_download_url\":\"$U/Cheky.zip\"},{\"name\":\"Cheky.zip.sig\",\"browser_download_url\":\"$U/Cheky.zip.sig\"}]}" > "$T/latest.json"
 git push origin HEAD
-gh release create "v$V" "$T/Cheky.zip" "$T/Cheky.zip.sig" "$T/Cheky.dmg" "$T/latest.json" --repo "$REPO" --target "$(git rev-parse HEAD)" --title "Чеки $V" --notes "$1"
+gh release create "v$V" "$T/Cheky.zip" "$T/Cheky.zip.sig" "$T/Cheky.dmg" "$T/latest.json" install.sh --repo "$REPO" --target "$(git rev-parse HEAD)" --title "Чеки $V" --notes "$1"
 rm -rf "$T"

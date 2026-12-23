@@ -480,16 +480,20 @@ enum Parser {
         }
     }
 
-    /// Номери, що належать магазину: ПН, ІД, ЄДРПОУ в шапці, а також ФН / ЗН каси.
+    /// Номери, що належать магазину: спершу податкові (ПН, ІД, ЄДРПОУ), потім каса (ФН, ЗН).
+    /// Беремо лише підписані: інакше сплутаємо з кодом товару, банку чи телефоном.
     static func keys(_ rows: [String], qr: [String]) -> [String] {
-        var out: [String] = []
+        var tax: [String] = [], till: [String] = []
         for (i, row) in rows.enumerated() {
-            let cashRegister = row.range(of: #"(ФН|ЗН|ПРРО)"#, options: .regularExpression) != nil
-            guard i < 11 || cashRegister else { continue }
-            for g in groups(#"(?<![\d*Xx])(\d{12}|\d{10}|\d{8})(?!\d)"#, row) where !out.contains(g[1]) { out.append(g[1]) }
+            let f = folded(row)
+            if i < 14 {
+                for g in groups(#"(?<!\p{L})(?:ПН|ТН|ІД|ТД|ІD|ІПН|ЄДРПОУ|РНОКПП)[\s:№.]{0,3}(\d{12}|\d{10}|\d{8})(?!\d)"#, f) { tax.append(g[1]) }
+                for g in groups(#"(?<![\d*Xx+])(?!380)(\d{12})(?!\d)"#, row) { tax.append(g[1]) }
+            }
+            for g in groups(#"(?<!\p{L})(?:ФН|ПРРО)[\s:]{0,3}(\d{10})(?!\d)"#, f) { till.append(g[1]) }
         }
-        for q in qr { for g in groups(#"[?&]fn=(\d{10})"#, q) where !out.contains(g[1]) { out.append(g[1]) } }
-        return out
+        for q in qr { for g in groups(#"[?&]fn=(\d{10})"#, q) { till.append(g[1]) } }
+        return (tax + till).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 
     // MARK: Дата
@@ -521,7 +525,7 @@ enum Parser {
             let low = fromQR ? "" : rows[i].lowercased()
             let time = !groups(#"(?<![\d.\-/])([01]?\d|2[0-3])[:\-]\s?[0-5]\d([:\-][0-5]\d)?(?![\d.\-/])"#, low).isEmpty
             let word = ["дата", "date", "час", "надруков"].contains(where: low.contains)
-            let bad = ["термін", "дійсн", "придатн", "народж", "версі", "ліценз", "expir", "valid", "return", "best before"].contains(where: low.contains)
+            let bad = ["термін", "дійсн", "придатн", "народж", "версі", "ліценз", "відпр", "приб", "expir", "valid", "return", "best before"].contains(where: low.contains)
             hits.append(DateHit(date: date, uncertain: uncertain, dayFirst: dayFirst, features: [
                 fullYear ? 1 : 0, time ? 1 : 0, word ? 1 : 0, bad ? 1 : 0, Double(i) / Double(max(1, rows.count)), fromQR ? 1 : 0]))
         }
@@ -575,7 +579,7 @@ enum Parser {
     private static func folded(_ s: String) -> String { String(s.uppercased().map { twins[$0] ?? $0 }) }
 
     private static let longLLC = #"ТОВАРИСТВО\s+З\s+ОБМЕЖЕНОЮ\s+ВІДПОВІДАЛЬНІСТЮ"#
-    private static let legal = #"(?<!\p{L})(ТОВАРИСТВО|ТЗОВ|ТОВ|ФОП|ПРАТ|ПАТ|АТ|ПП|ДП|КП|ФІЗИЧНА\s+ОСОБА)(?!\p{L})"#
+    private static let legal = #"(?<!\p{L})(ТОВАРИСТВО|ТЗОВ|ТОВ|ФОП|ПІІ|ПРАТ|ПАТ|АТ|ПП|ДП|КП|ФІЗИЧНА\s+ОСОБА)(?!\p{L})"#
     private static let english = #"(?<!\p{L})(LLC|L\.L\.C|INC|LTD|CORP|GMBH|LLP)(?!\p{L})"#
     private static let noise = ["чек", "адрес", "вул", "просп", "м.", "місто", "обл", "каса", "касир", "тел", "єдрпоу", "ід ", "іпн", "пн ", "зн ", "фн ",
                                 "пр-т", "пр.", "буд", "район", "р-н", "київ", "київ:", "трц", "трк", "село", "артикул", "арт.",
@@ -590,6 +594,11 @@ enum Parser {
             if t.filter(\.isLetter).count >= 3, !out.contains(where: { $0.caseInsensitiveCompare(t) == .orderedSame }) { out.append(t) }
         }
 
+        // Платіж через банк: постачальник — отримувач, а не банк і не платник.
+        if let i = rows.firstIndex(where: { $0.lowercased().hasPrefix("отримувач") }) {
+            let same = String(rows[i].dropFirst(9)), next = i + 1 < rows.count ? rows[i + 1] : ""
+            add((same.filter(\.isLetter).count >= 3 ? same : next).replacingOccurrences(of: #"^[\s:]*(Імʼя|Ім'я|Ім’я|Назва|Найменування)?[\s:]*"#, with: "", options: .regularExpression))
+        }
         for (i, row) in head.enumerated() {
             let f = folded(row)
             guard f.count == row.count, let r = f.range(of: legal, options: .regularExpression) else { continue }
@@ -598,7 +607,7 @@ enum Parser {
             var name = String(row.dropFirst(start))
             var next = i + 1
             // Назва могла перенестися на наступні рядки.
-            while next < min(head.count, i + 4), isUnfinished(name) { name += " " + head[next]; next += 1 }
+            while next < min(head.count, i + 4), isUnfinished(name) { name += " " + head[next].replacingOccurrences(of: #"^Постачальник:?\s*"#, with: "", options: .regularExpression); next += 1 }
             add(shorten(name))
         }
         for row in head where row.range(of: english, options: [.regularExpression, .caseInsensitive]) != nil { add(row) }
@@ -618,6 +627,8 @@ enum Parser {
             .replacingOccurrences(of: "ПІДПРИЄМЕЦЬ", with: "")
         if rest.filter(\.isLetter).count < 2 { return true }
         if s.contains("«"), !s.contains("»") { return !s.contains("\"") }
+        // Остання лапка відкрила слово і не закрилась: «"ТОРГОВИЙ ДІМ "СИСТЕМИ».
+        if s.filter({ $0 == "\"" }).count == 2, s.range(of: #"\s"\p{L}[^"]*$"#, options: .regularExpression) != nil { return true }
         return s.filter { $0 == "\"" }.count == 1 && !s.contains("”") && !s.contains("»")
     }
 
@@ -635,7 +646,8 @@ enum Parser {
     }
 
     private static func clean(_ s: String) -> String {
-        s.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        s.replacingOccurrences(of: #"\s*#.*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: " .,;:*-–—_=|/\\"))
     }
 }

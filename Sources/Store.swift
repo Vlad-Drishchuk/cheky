@@ -56,6 +56,7 @@ final class Store: ObservableObject {
     }
 
     var learnedSize: String { ByteCountFormatter.string(fromByteCount: Int64(learner.bytes), countStyle: .file) }
+    var builtIn: (shops: Int, examples: Int) { learner.builtIn }
     var selected: Item? { items.first { $0.id == selection } }
     var unsaved: [Item] { items.filter { $0.phase == .ready && $0.savedURL == nil } }
     var pending: Int { items.filter { $0.phase == .waiting }.count }

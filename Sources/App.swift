@@ -394,8 +394,8 @@ struct Memory: View {
                 Text(store.learnedSize).font(.system(size: 12, weight: .semibold)).monospacedDigit().foregroundStyle(Color.ink)
                     .help("Стільки місця на цьому Mac займає навчене. Сама модель розпізнавання вбудована в macOS.")
             }
-            Text(l.receipts == 0 ? "Працює на цьому Mac. Вчиться, коли зберігаєш чек або правиш обрізку."
-                                 : "Працює на цьому Mac. Вивчено чеків: \(l.receipts), магазинів: \(l.shops), обрізок: \(l.crops).")
+            Text("Уже навчений: \(store.builtIn.shops) великих мереж і \(store.builtIn.examples) прикладів." + (l.receipts == 0
+                 ? " Далі вчиться на твоїх чеках." : " Від тебе вивчив чеків: \(l.receipts), магазинів: \(l.shops), обрізок: \(l.crops)."))
                 .font(.system(size: 12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
         }
     }

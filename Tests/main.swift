@@ -82,6 +82,22 @@ let atb = paper(["ТОВ \"АТБ-МАРКЕТ\"", "Продукти", "м. Дн
 let fop = paper(["Кав'ярня Зерно", "ФОП Коваленко О. І.", "м. Львів, вул. Руська, 3", "ІПН 2938475610"] + goods + ["Дата: 21.12.2026  Час: 08:30", "ФІСКАЛЬНИЙ ЧЕК"])
 let us = paper(["OFFICE DEPOT", "Store 2231", "1200 Main Street, Austin TX", "Tel 512-555-0142", "Copy paper            24.99", "Black pens             8.49", "Stapler               15.00", "Subtotal              48.48", "Sales tax              4.00", "TOTAL                 52.48", "11/28/2026 3:12 PM", "Thank you for shopping"])
 
+check("ticket: paid, not travel date", d(["АТ 'УКРЗАЛІЗНИЦЯ' #ЖЖ2", "ПІДСТАВОЮ ДЛЯ ПРОЇЗДУ 2026.09.30", "Дата/час відпр. 04.10.2026 17:04", "Дата/час приб. 04.10.2026 22:14"]), "09/30/2026")
+check("ticket supplier", s(["АТ 'УКРЗАЛІЗНИЦЯ' #ЖЖ2-А1-0556139-3009"]), "АТ 'УКРЗАЛІЗНИЦЯ'")
+check("nested quotes", s(["ТОВАРИСТВО З ОБМЕЖЕНОЮ ВІДПОВІДАЛЬНІСТЮ \"ТОРГОВИЙ ДІМ \"СИСТЕМИ ТЕХНІЧНОЇ", "Постачальник: БЕЗПЕКИ\""]), "ТОВ \"ТОРГОВИЙ ДІМ \"СИСТЕМИ ТЕХНІЧНОЇ БЕЗПЕКИ\"")
+check("bank payment: recipient", s(["АТ «УНІВЕРСАЛ БАНК»", "Платник ФОП", "Імʼя Іваненко Іван", "Отримувач", "Назва ГУ ДПС у м. Києві", "Код 37941997"]), "ГУ ДПС у м. Києві")
+check("keys skip goods, bank, phone", Parser.keys(["ТОВ \"Б\"", "ЄДРПОУ 44222116", "Код: 14282829", "КОД УКТЗЕД 2710124501", "тел 380636878069", "ФН 3001262052"], qr: []).joined(separator: ","), "44222116,3001262052")
+do {
+    let l = Learner(url: nil)
+    l.learnShop(keys: ["11111111", "99999999"], header: [], name: "А", dayFirst: nil)
+    l.learnShop(keys: ["22222222", "99999999"], header: [], name: "Б", dayFirst: nil)
+    check("shared number proves nothing", [["11111111"], ["22222222", "99999999"], ["33333333", "99999999"]].map { l.recall(keys: $0, header: [])?.name ?? "-" }.joined(), "АБ-")
+    let b = Learner(url: nil, seed: URL(fileURLWithPath: "Sources/seed.json"))
+    check("knows chains at install", ["304872104175", "324902426531", "31316718"].map { b.recall(keys: [$0], header: [])?.name ?? "-" }.joined(separator: "|"), "ТОВ \"АТБ-маркет\"|ТОВ \"Епіцентр К\"|ТОВ \"Нова пошта\"")
+    b.learnShop(keys: ["304872104175"], header: [], name: "АТБ", dayFirst: nil)
+    check("own name beats built-in", b.recall(keys: ["304872104175"], header: [])?.name ?? "-", "АТБ")
+}
+
 // MARK: Навчання
 do {
     let file = out.appendingPathComponent("learn-\(UUID().uuidString).json")
