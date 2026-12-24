@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 import Vision
 
 /// Чотири кути чека на фото. Координати 0...1, початок — лівий нижній кут (як у Vision).
-struct Quad: Equatable {
+struct Quad: Equatable, Codable {
     var tl: CGPoint, tr: CGPoint, br: CGPoint, bl: CGPoint
 
     static let full = Quad(tl: .init(x: 0, y: 1), tr: .init(x: 1, y: 1), br: .init(x: 1, y: 0), bl: .init(x: 0, y: 0))
@@ -75,9 +75,9 @@ struct Quad: Equatable {
 }
 
 /// Одна з можливих рамок чека; яку взяти, вирішує Learner.
-struct Candidate { var quad: Quad; var features: [Double] }
+struct Candidate: Codable { var quad: Quad; var features: [Double] }
 struct Found { var quad: Quad; var candidates: [Candidate]; var whole = false }
-struct Word { var text: String; var box: CGRect; var slope: CGFloat = 0; var height: CGFloat = 0 }
+struct Word: Codable { var text: String; var box: CGRect; var slope: CGFloat = 0; var height: CGFloat = 0 }
 struct DateHit { var date: Date; var uncertain: Bool; var dayFirst: Bool?; var features: [Double] }
 
 struct Reading {
@@ -493,10 +493,10 @@ enum Imaging {
     }
 
     /// Кожна сторінка за розміром обрізаного чека, під зображенням — невидимий текст для пошуку й копіювання.
-    static func pdf(_ scans: [Scan], title: String) throws -> Data {
+    static func pdf(_ scans: [Scan], title: String, keywords: String = "") throws -> Data {
         let data = NSMutableData()
         guard let consumer = CGDataConsumer(data: data),
-              let ctx = CGContext(consumer: consumer, mediaBox: nil, [kCGPDFContextTitle: title] as CFDictionary)
+              let ctx = CGContext(consumer: consumer, mediaBox: nil, [kCGPDFContextTitle: title, kCGPDFContextKeywords: keywords] as CFDictionary)
         else { throw ReceiptError.pdf }
         for s in scans { try draw(s, in: ctx) }
         ctx.closePDF()

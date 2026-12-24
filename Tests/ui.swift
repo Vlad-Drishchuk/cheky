@@ -63,12 +63,24 @@ import SwiftUI
         store.rotate(id); await settle(); print("поворот:", store.selected!.part.scan!.turns, Int(store.selected!.part.scan!.preview.size.width), "x", Int(store.selected!.part.scan!.preview.size.height))
         for _ in 0..<3 { store.rotate(id); await settle() }
         store.copyReport(store.reportItems, as: "all"); print("буфер:", store.pasteboard.string(forType: .string) ?? "-")
+        // Закрили й відкрили: список, правки й фото на місці.
+        store.update(store.items[1].id) { $0.purpose = "Перевірка"; $0.purposeEdited = true }
+        store.session.save(store.items, wait: true); store.session.clean(store.items)
+        let back = Session(dir: store.session.dir).load(store.learner)
+        func brief(_ i: Item) -> String { "\(i.supplier)|\(i.dateText)|\(i.amount)|\(i.purpose)|\(i.parts.count)|\(i.scans.count)|\(i.reading.verdict?.title ?? "-")|\(i.part.quad == i.parts[i.at].quad)|\(FileManager.default.fileExists(atPath: i.url.path))|\(Int(i.scans[0].preview.size.width))" }
+        print("після перезапуску те саме:", back.map(brief) == store.items.map(brief), back.count, "| копій фото:", (try? FileManager.default.contentsOfDirectory(atPath: store.session.dir.appendingPathComponent("photos").path).count) ?? 0)
+        if back.map(brief) != store.items.map(brief) { print(back.map(brief), store.items.map(brief)) }
+        store.update(store.items[1].id) { $0.purpose = "" }
         store.update(store.items[0].id) { $0.supplier = "Sinsay"; $0.purpose = "Club clothes"; $0.purposeEdited = true; $0.supplierEdited = true }
         store.update(store.items[1].id) { $0.dateText = ""; $0.dateEdited = true }
         store.save(store.unsaved)
         await shot("e-saved")
         print("повідомлення:", store.notice ?? "-", "| вибрано:", store.selected!.url.lastPathComponent)
         print(try! FileManager.default.contentsOfDirectory(atPath: pdfs.path).sorted())
+        store.session.save(store.items, wait: true)
+        print("після збереження в запасі:", Session(dir: store.session.dir).load(store.learner).count, "| місяці:", store.months.map(\.title))
+        store.report(store.months[0], show: false); while store.reporting { try? await Task.sleep(for: .milliseconds(100)) }
+        print("звіт:", store.notice ?? "-", (try? FileManager.default.subpathsOfDirectory(atPath: pdfs.path).filter { $0.hasSuffix("xlsx") }) ?? [])
         let n = try! FileManager.default.contentsOfDirectory(atPath: pdfs.path).count
         store.update(store.items[6].id) { $0.supplier = "H&M"; $0.supplierEdited = true; $0.savedURL = nil }
         store.save([store.items[6]])

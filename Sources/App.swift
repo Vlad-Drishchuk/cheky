@@ -102,6 +102,7 @@ struct Round: ButtonStyle {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) { Task { @MainActor in Store.shared.add(urls) } }
     func applicationDidFinishLaunching(_ n: Notification) { Updates.shared.check(quiet: true) }
+    func applicationWillTerminate(_ n: Notification) { Store.shared.quitting() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
@@ -125,6 +126,7 @@ struct ChekyApp: App {
             CommandGroup(replacing: .saveItem) {
                 Button("Зберегти всі PDF") { store.save(store.unsaved) }.keyboardShortcut("s").disabled(store.unsaved.isEmpty)
                 Button("Змінити папку для PDF…") { store.chooseFolder() }
+                Menu("Звіт в Excel") { ReportMonths() }.disabled(store.months.isEmpty || store.reporting)
             }
             CommandMenu("Чек") {
                 Button("Копіювати постачальника") { if let i = store.selected { store.copy(i.supplier, as: "supplier") } }.keyboardShortcut("c", modifiers: [.command, .shift])
@@ -292,15 +294,25 @@ struct Sidebar: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Папка для PDF").font(.ui(12)).foregroundStyle(Color.soft)
                     if let f = store.folder {
-                        Button { NSWorkspace.shared.open(f) } label: { Label(f.lastPathComponent, systemImage: "folder").lineLimit(1).truncationMode(.middle) }
-                            .buttonStyle(.plain).font(.ui(13, .medium)).help("Відкрити: \(f.path)")
+                        Button { NSWorkspace.shared.open(Months.base(f)) } label: { Label(Months.base(f).lastPathComponent, systemImage: "folder").lineLimit(1).truncationMode(.middle) }
+                            .buttonStyle(.plain).font(.ui(13, .medium)).help("Відкрити: \(Months.base(f).path)")
                     }
                     Button { store.chooseFolder() } label: { Text(store.folder == nil ? "Вибрати папку" : "Змінити папку").frame(maxWidth: .infinity) }
                         .buttonStyle(Quiet())
+                    if !store.months.isEmpty {
+                        Menu { ReportMonths() } label: { Label("Звіт в Excel", systemImage: "tablecells").frame(maxWidth: .infinity) }
+                            .menuStyle(.button).buttonStyle(Quiet()).menuIndicator(.hidden).disabled(store.reporting).help("Таблиця за місяць: дати, суми й що не годиться")
+                    }
                 }
             }.padding(14)
         }
     }
+}
+
+/// Місяці, за які є PDF.
+struct ReportMonths: View {
+    @ObservedObject var store = Store.shared
+    var body: some View { ForEach(store.months, id: \.self) { m in Button(m.title) { store.report(m) } } }
 }
 
 struct Row: View {
@@ -667,7 +679,7 @@ struct Details: View {
                 TextField("", text: Binding(get: { item.amount }, set: { typed in
                     let v = typed.replacingOccurrences(of: ",", with: ".")
                     guard v != item.amount else { return }
-                    store.update(item.id) { $0.amount = v; $0.amountEdited = true }
+                    store.update(item.id) { $0.amount = v; $0.amountEdited = true; $0.savedURL = nil }
                 }), prompt: prompt("0.00")).textFieldStyle(.plain).font(.wide(17).monospacedDigit())
                 if item.checkAmount { hint("Суми різні. Звірте з чеком.") }
                 Spacer(minLength: 0)
@@ -676,7 +688,7 @@ struct Details: View {
                 HStack(spacing: 6) { label("Призначення"); copyIcon("purpose", item.purpose, "Копіювати призначення") }
                 TextField("", text: Binding(get: { item.purpose }, set: { v in
                     guard v != item.purpose else { return }
-                    store.update(item.id) { $0.purpose = v; $0.purposeEdited = true }
+                    store.update(item.id) { $0.purpose = v; $0.purposeEdited = true; $0.savedURL = nil }
                 }), prompt: prompt("club supplies"), axis: .vertical).textFieldStyle(.plain).font(.ui(15, .semibold)).lineLimit(1...3)
                 Spacer(minLength: 0)
             }.foregroundStyle(Color.night).frame(maxWidth: .infinity, maxHeight: .infinity).card(.pink, 14)
@@ -698,6 +710,7 @@ struct Details: View {
                 Button("Показати у Finder") { NSWorkspace.shared.activateFileViewerSelecting([u]) }.buttonStyle(.plain).font(.ui(13, .medium)).foregroundStyle(Color.carbon)
             } else {
                 Text(item.date.map { Naming.title($0, item.supplier) + ".pdf" } ?? "Спершу потрібна дата").font(.ui(13, .medium)).fixedSize(horizontal: false, vertical: true)
+                if let d = item.date { Text("У папку «\(store.folder.map { Months.folder(for: d, chosen: $0).lastPathComponent } ?? Months.Month(d).title)»").font(.ui(12)).foregroundStyle(Color.soft) }
                 Button("Зберегти лише цей") { store.save([item]) }.buttonStyle(.plain).font(.ui(13, .medium)).foregroundStyle(Color.carbon).disabled(item.date == nil || item.scans.isEmpty)
             }
         }.padding(.horizontal, 6).padding(.top, 8)

@@ -108,14 +108,6 @@ final class Updates: ObservableObject {
 
     func install() {
         guard let u = Updater.main, let r = release else { return }
-        if !Store.shared.unsaved.isEmpty || Store.shared.pending > 0 {
-            let a = NSAlert()
-            a.messageText = "Є незбережені чеки"
-            a.informativeText = "Після оновлення програма перезапуститься, і список доведеться додати знову."
-            a.addButton(withTitle: "Скасувати")
-            a.addButton(withTitle: "Усе одно оновити")
-            guard a.runModal() == .alertSecondButtonReturn else { return }
-        }
         state = .installing
         Task {
             do { try await u.install(r); u.relaunch() }

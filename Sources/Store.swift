@@ -37,7 +37,7 @@ struct Item: Identifiable {
 final class Store: ObservableObject {
     static let shared = Store()
 
-    @Published var items: [Item] = []
+    @Published var items: [Item] = [] { didSet { keepSoon() } }
     @Published var selection: UUID?
     @Published var editingCrop = false
     @Published var copied: String? // що саме щойно скопійовано
@@ -46,10 +46,13 @@ final class Store: ObservableObject {
     @Published var warmingUp = true
     @Published var learned: (receipts: Int, crops: Int, shops: Int)
     @Published var folder: URL? {
-        didSet { UserDefaults.standard.set(folder?.path, forKey: "folder") }
+        didSet { UserDefaults.standard.set(folder?.path, forKey: "folder"); findMonths() }
     }
 
     private(set) var learner = Learner(url: Learner.defaultURL, seed: Bundle.main.url(forResource: "seed", withExtension: "json"))
+    let session = Session(dir: Learner.defaultURL.deletingLastPathComponent().appendingPathComponent("Session"))
+    @Published var months: [Months.Month] = [] // за які є PDF
+    @Published var reporting = false
     private let queue = DispatchQueue(label: "receipts", qos: .userInitiated)
 
     init() {
@@ -57,6 +60,8 @@ final class Store: ObservableObject {
         if let p = UserDefaults.standard.string(forKey: "folder"), FileManager.default.fileExists(atPath: p) { folder = URL(fileURLWithPath: p) }
         loadShared()
         Share.shared.watch()
+        restore()
+        findMonths()
         // Перший запуск: macOS готує модель розпізнавання близько хвилини, тож починаємо одразу.
         queue.async {
             if let c = CGContext(data: nil, width: 900, height: 900, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -64,6 +69,25 @@ final class Store: ObservableObject {
             DispatchQueue.main.async { self.warmingUp = false }
         }
     }
+
+    // MARK: Список, що не губиться
+
+    private func restore() {
+        let old = session.load(learner)
+        session.clean(old)
+        items = old.filter { $0.phase == .ready }
+        for it in old where it.phase == .waiting { enqueue(it) }
+        selection = items.first?.id
+        if !old.isEmpty { notice = "Повернуто незбережених чеків: \(old.count)" }
+    }
+    private var keeping = false
+    /// Правок буває багато поспіль, тож пишемо на диск раз на секунду.
+    private func keepSoon() {
+        guard !keeping else { return }
+        keeping = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.keeping = false; self.session.save(self.items) }
+    }
+    func quitting() { session.save(items, wait: true); session.clean(items) }
 
     private func loadShared() {
         Share.load(into: { self.learner }) { self.objectWillChange.send() }
@@ -121,10 +145,18 @@ final class Store: ObservableObject {
     private func enqueue(_ item: Item) {
         items.append(item)
         if selection == nil { selection = item.id }
-        let learner = learner
+        let learner = learner, session = session
+        // Копіюємо поза чергою розпізнавання, щоб уже за мить усі додані фото були в безпеці.
+        copying.async {
+            let url = session.keep(item.url)
+            DispatchQueue.main.async { self.update(item.id) { if $0.phase == .waiting { $0.parts[0].url = url } }; self.read(item.id, url, learner) }
+        }
+    }
+    private let copying = DispatchQueue(label: "copying", qos: .userInitiated)
+    private func read(_ id: UUID, _ url: URL, _ learner: Learner) {
         queue.async {
-            let result = Result { try autoreleasepool { try Imaging.receipts(in: item.url, learner: learner) } }
-            DispatchQueue.main.async { self.finish(item.id, result) }
+            let result = Result { try autoreleasepool { try Imaging.receipts(in: url, learner: learner) } }
+            DispatchQueue.main.async { self.finish(id, result) }
         }
     }
 
@@ -258,7 +290,7 @@ final class Store: ObservableObject {
         p.canChooseFiles = false
         p.canCreateDirectories = true
         p.prompt = "Вибрати"
-        p.message = "Куди зберігати PDF?"
+        p.message = "Де тримати PDF? Усередині з'являться папки за місяцями: «Грудень 26», «Січень 27»."
         guard p.runModal() == .OK, let u = p.url else { return false }
         folder = u
         return true
@@ -276,14 +308,17 @@ final class Store: ObservableObject {
         for it in dated {
             guard let date = it.date else { continue }
             do {
-                let data = try Imaging.pdf(it.scans, title: it.supplier)
+                let month = Months.folder(for: date, chosen: folder)
+                try FileManager.default.createDirectory(at: month, withIntermediateDirectories: true)
+                let card = Card(date: date, supplier: it.supplier, purpose: it.purpose, amount: it.amount, verdict: it.reading.verdict, check: it.checkAmount)
+                let data = try Imaging.pdf(it.scans, title: it.supplier, keywords: card.keywords)
                 // Виправили вже збережений чек: старий файл — у Смітник, щоб не лишався дублікат.
                 // Новий PDF спершу пишемо окремо: якщо місця нема, старий лишиться на місці.
                 let ready = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
                 try data.write(to: ready)
                 defer { try? FileManager.default.removeItem(at: ready) }
                 if let old = it.lastURL, FileManager.default.fileExists(atPath: old.path) { try FileManager.default.trashItem(at: old, resultingItemURL: nil) }
-                let url = Naming.freeURL(for: date, it.supplier, in: folder)
+                let url = Naming.freeURL(for: date, it.supplier, in: month)
                 try FileManager.default.moveItem(at: ready, to: url)
                 update(it.id) { $0.savedURL = url }
                 teach(it, date)
@@ -295,10 +330,49 @@ final class Store: ObservableObject {
             }
         }
         learned = learner.summary
+        findMonths()
         let missing = ready.count - dated.count, wrong = dated.filter { $0.reading.verdict?.level == .bad }.count
         notice = missing == 0 ? "Збережено PDF: \(done)" : "Збережено PDF: \(done). Без дати лишилося: \(missing)"
         if wrong > 0 { notice! += ". Не годиться для звіту: \(wrong)" }
         if missing > 0 { selection = ready.first { $0.date == nil }?.id }
+    }
+
+    // MARK: Звіт за місяць
+
+    func findMonths() { months = folder.map(Months.all) ?? [] }
+
+    func report(_ m: Months.Month, show: Bool = true) {
+        guard let folder, !reporting else { return }
+        let files = Months.files(m, chosen: folder), learner = learner
+        guard !files.isEmpty else { notice = "За \(m.title) немає PDF"; return findMonths() }
+        reporting = true
+        queue.async {
+            let lines = MonthReport.lines(files, month: m, learner: learner) { i in DispatchQueue.main.async { self.notice = "Готую звіт: \(i) з \(files.count)" } }
+            let data = MonthReport.xlsx(lines, title: m.title)
+            DispatchQueue.main.async {
+                self.reporting = false
+                let first = Parser.calendar.date(from: DateComponents(year: m.year, month: m.month, day: 1, hour: 12))!
+                do {
+                    let url = try Self.place(data, "Звіт \(m.title)", in: Months.folder(for: first, chosen: folder))
+                    let bad = lines.filter { $0.level != "Годиться" }.count
+                    let left = self.unsaved.filter { $0.date.map { Months.Month($0) == m } ?? false }.count
+                    self.notice = "Звіт готовий, чеків: \(lines.count)" + (bad > 0 ? ". Перевірити або замінити: \(bad)" : "") + (left > 0 ? ". Ще не збережено і не потрапило у звіт: \(left)" : "")
+                    if show { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                } catch { self.notice = "Звіт не збережено: \(error.localizedDescription)" }
+            }
+        }
+    }
+    /// Свій попередній звіт замінюємо, а якщо в ньому щось дописали — кладемо новий поруч.
+    static func place(_ data: Data, _ name: String, in dir: URL, defaults: UserDefaults = .standard) throws -> URL {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var ours = defaults.stringArray(forKey: "reports") ?? []
+        func print(_ d: Data) -> String { "\(d.count)-\(Zip.crc(d))" }
+        var url = dir.appendingPathComponent(name + ".xlsx"), n = 2
+        while let old = try? Data(contentsOf: url), !ours.contains(print(old)) { url = dir.appendingPathComponent("\(name) \(n).xlsx"); n += 1 }
+        try data.write(to: url, options: .atomic)
+        ours = Array((ours.filter { $0 != print(data) } + [print(data)]).suffix(200))
+        defaults.set(ours, forKey: "reports")
+        return url
     }
 
     /// Збережений чек — підтверджений приклад для навчання.

@@ -323,6 +323,39 @@ many("one above another", [(atb, [P(900, 3900), P(2000, 3900), P(2000, 2150), P(
 many("two on their side", [(atb, [P(2700, 3700), P(2700, 2500), P(800, 2500), P(800, 3700)]), (fop, [P(2700, 2200), P(2700, 1000), P(800, 1000), P(800, 2200)])], wood, "12/05/2026 12/21/2026")
 many("three", [(atb, [P(80, 3000), P(980, 3000), P(980, 1500), P(80, 1500)]), (fop, [P(1040, 3000), P(1940, 3000), P(1940, 1500), P(1040, 1500)]), (silpo, [P(2000, 3000), P(2900, 3000), P(2900, 1500), P(2000, 1500)])], grey, "12/05/2026 12/19/2026 12/21/2026")
 
+// Папки за місяцями
+func m(_ s: String) -> String { Months.parse(s)?.title ?? "-" }
+check("month folders", ["Грудень 26", "грудень 2026", "Uheltym 26", "Iheltym 26", "Жовтнь 26", "Чеки", "Липень26", "Січень", "Лютий 27"].map(m).joined(separator: "|"), "Грудень 26|Грудень 26|Грудень 26|Грудень 26|Жовтень 26|-|-|-|Лютий 27")
+check("every month reads itself", Months.names.map { m($0 + " 27") }.joined(), Months.names.map { $0 + " 27" }.joined())
+do {
+    let fm = FileManager.default, root = out.appendingPathComponent("months-\(UUID().uuidString)")
+    for d in ["Iheltym 26", "Листопад 26", "Інше"] { try! fm.createDirectory(at: root.appendingPathComponent(d), withIntermediateDirectories: true) }
+    func to(_ d: String, _ chosen: String) -> String { Months.folder(for: Naming.parse(d)!, chosen: chosen.isEmpty ? root : root.appendingPathComponent(chosen)).path.replacingOccurrences(of: root.path + "/", with: "") }
+    check("month: goes to the right folder", [to("12/23/26", "Iheltym 26"), to("11/02/26", "Iheltym 26"), to("01/05/27", "Iheltym 26"), to("12/23/26", ""), to("01/05/27", "Інше")].joined(separator: "|"), "Iheltym 26|Листопад 26|Січень 27|Iheltym 26|Інше/Січень 27")
+
+    let dec = root.appendingPathComponent("Iheltym 26"), good = Parser.verdict(shop + ["ФН 3000000001"]), bad = Parser.verdict(["Кафе Приклад", "ГОСТЬОВИЙ РАХУНОК"])
+    func put(_ d: String, _ s: String, _ a: String, _ v: Verdict?, _ purpose: String = "", check c: Bool = false) -> URL {
+        let date = Naming.parse(d)!, u = Naming.freeURL(for: date, s, in: dec)
+        try! Imaging.pdf([sc], title: s, keywords: Card(date: date, supplier: s, purpose: purpose, amount: a, verdict: v, check: c).keywords).write(to: u); return u
+    }
+    let a = put("12/23/26", "TOV \"A & B\" <x>", "100.50", good, "club, supplies")
+    _ = put("12/01/26", "Kafe: Pryklad", "3000.00", bad); _ = put("12/23/26", "TOV \"A & B\" <x>", "1.05", good, check: true); let moved = put("12/05/26", "Stara nazva", "", good)
+    check("card inside pdf", Card(pdf: a).map { "\($0.amount) \($0.purpose) \($0.level)" } ?? "-", "100.50 club, supplies Годиться")
+    try! fm.moveItem(at: moved, to: dec.appendingPathComponent("12:06:26 Nova nazva.pdf"))
+    try! fm.moveItem(at: a, to: root.appendingPathComponent(a.lastPathComponent))
+    check("months with receipts", Months.all(dec).map(\.title).joined(), "Грудень 26")
+    let lines = MonthReport.lines(Months.files(.init(year: 2026, month: 12), chosen: dec), learner: fresh)
+    check("report lines", lines.map { "\($0.date.map(Naming.screen.string) ?? "-") \($0.supplier) \($0.amount) \($0.level)" }.joined(separator: "|"), "12/01/26 Kafe: Pryklad 3000.00 Не годиться|12/06/26 Nova nazva  Годиться|12/23/26 TOV \"A & B\" <x> 1.05 Годиться|12/23/26 TOV \"A & B\" <x> 100.50 Годиться")
+    check("report: doubtful sums are named", "\(lines[1].why.hasPrefix("Суму не прочитано")) \(lines[2].why.hasPrefix("Звірте суму"))", "true true")
+    let x = out.appendingPathComponent("report.xlsx"); try! MonthReport.xlsx(lines, title: "Грудень 26").write(to: x)
+    let p = Process(), pipe = Pipe(); p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip"); p.arguments = ["-p", x.path, "xl/worksheets/sheet1.xml"]; p.standardOutput = pipe; try! p.run()
+    let xml = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
+    check("excel: opens, sums, escapes", "\(p.terminationStatus) \((try? XMLDocument(xmlString: xml)) != nil) \(xml.contains("<v>3101.55</v>")) \(xml.contains("<v>101.55</v>")) \(xml.contains("A &amp; B")) \(xml.contains("<c r=\"A2\" s=\"2\"><v>46357</v>"))", "0 true true true true true")
+    try! Imaging.pdf([sc], title: "t", keywords: Card(date: Naming.parse("11/13/26")!, supplier: "State Tax", purpose: "", amount: "5", verdict: good, check: false).keywords).write(to: root.appendingPathComponent("Листопад 26/11:13:25 military tax.pdf"))
+    check("report: purpose in the file name, wrong year", MonthReport.lines(Months.files(.init(year: 2026, month: 11), chosen: dec), month: .init(year: 2026, month: 11), learner: fresh).map { "\($0.supplier)|\($0.purpose)|\($0.why.prefix(24))" }.joined(), "State Tax|military tax|Дата не з цього місяця, ")
+    check("excel: empty month is still a file", "\(MonthReport.xlsx([], title: "Січень 27").count > 1000)", "true")
+}
+
 // Справжні чеки (не входять у проєкт): другий аргумент — папка з 1.jpg… і expected.json
 if CommandLine.arguments.count > 2 {
     let real = URL(fileURLWithPath: CommandLine.arguments[2])
