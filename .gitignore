@@ -7,6 +7,8 @@
 !/Shared/
 !/Fonts/
 !/collect.sh
+!/look.sh
+!/stats.sh
 !/firebase.json
 !/firestore.rules
 !/build.sh

@@ -13,5 +13,16 @@ service cloud.firestore {
         && request.resource.data.name.matches('^(TOV|AT|PRAT|PAT|DP|PII|KP) [A-Za-z0-9 "&.,+()/-]{2,}$')
         && request.resource.data.at == request.time;
     }
+    // Лічильник користувачів: один запис на комп'ютер за місяць. Бачить його лише власник проєкту.
+    match /seen/{id} {
+      allow read, delete: if false;
+      allow create, update: if id.matches('^20[0-9]{2}-[0-9]{2}_[0-9a-f]{32}$')
+        && request.resource.data.keys().hasOnly(['month', 'version', 'at'])
+        && request.resource.data.keys().hasAll(['month', 'version', 'at'])
+        && request.resource.data.month == id.split('_')[0]
+        && request.resource.data.version is string
+        && request.resource.data.version.matches('^[0-9.]{1,12}$')
+        && request.resource.data.at == request.time;
+    }
   }
 }

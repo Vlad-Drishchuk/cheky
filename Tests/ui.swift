@@ -40,6 +40,7 @@ import SwiftUI
             v.cacheDisplay(in: v.bounds, to: rep)
             try! rep.representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent(n + ".png"))
         }
+        Share.shared.isCounted = false // тест — не користувач
         store.asking = false; store.answered()
         print("після відповіді: питає", store.asking, "чеків", store.items.count, "з", files.count, "| галочка", Share.shared.isOn)
         await settle()
@@ -74,7 +75,7 @@ import SwiftUI
         print("після виправлення збереженого:", store.items[6].savedURL!.lastPathComponent, "файлів", n, "→", try! FileManager.default.contentsOfDirectory(atPath: pdfs.path).count)
         store.add([files[0]]); await settle()
         print("вивчена назва:", store.items.last!.supplier, "|", store.items.last!.purpose)
-        for k in ["folder", "share", "shareAsked", "shareWaiting"] { UserDefaults.standard.removeObject(forKey: k) }
+        for k in ["folder", "share", "shareAsked", "shareWaiting", "counted", "countedDay"] { UserDefaults.standard.removeObject(forKey: k) }
         exit(0)
     }
 }

@@ -25,6 +25,9 @@ extension Color {
     static let mango = one(0xFFBE5C)
     static let sky = one(0xA9CBFF)
     static let pink = one(0xFBA3FF)
+    static let mint = one(0x9FE8BE)
+    static let lemon = one(0xFFE66B)
+    static let rose = one(0xFF9FB2)
 }
 extension Font {
     /// Exo 2 — заголовки й великі цифри, Ubuntu — решта тексту. Файли лежать у Fonts і вбудовані в програму.
@@ -115,7 +118,7 @@ struct ChekyApp: App {
         }
         .defaultSize(width: 1220, height: 800)
         .commands {
-            CommandGroup(after: .appInfo) { Button("Перевірити оновлення…") { Updates.shared.check(quiet: false) }; ShareToggle() }
+            CommandGroup(after: .appInfo) { Button("Перевірити оновлення…") { Updates.shared.check(quiet: false) }; ShareToggle(); CountToggle() }
             CommandGroup(replacing: .newItem) {
                 Button("Додати фото…") { store.openPanel() }.keyboardShortcut("o")
             }
@@ -315,6 +318,9 @@ struct Row: View {
                     status.font(.ui(12)).lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if item.phase == .ready, let v = item.reading.verdict, v.level != .good {
+                    Image(systemName: v.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(on ? v.color : v.level == .bad ? Color.alert : Color.soft).help(v.title).accessibilityLabel(v.title)
+                }
             }
             .padding(8).padding(.trailing, 6).foregroundStyle(on ? .white : Color.ink)
             .background(on ? Color.dock : .clear, in: RoundedRectangle(cornerRadius: 18, style: .continuous)).contentShape(Rectangle())
@@ -525,12 +531,42 @@ struct AskShare: View {
             ShareInfo()
             VStack(alignment: .leading, spacing: 12) {
                 ShareToggle().font(.ui(14, .semibold))
-                Text("Без інтернету назви чекають на цьому Mac і надсилаються пізніше. Галочку можна змінити будь-коли в меню «Чеки».")
+                CountToggle().font(.ui(14, .semibold))
+                Text("Для підрахунку раз на день іде випадковий номер і версія програми. Без інтернету все чекає на цьому Mac. Обидві галочки можна змінити будь-коли в меню «Чеки».")
                     .font(.ui(12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
                 Button("Продовжити", action: done).buttonStyle(Solid()).keyboardShortcut(.defaultAction)
             }.padding([.horizontal, .bottom], 18)
         }
         .frame(width: 356).background(Color.desk).foregroundStyle(Color.ink).tint(.carbon).interactiveDismissDisabled()
+    }
+}
+
+struct CountToggle: View {
+    @ObservedObject var share = Share.shared
+    var body: some View { Toggle("Рахувати мене серед користувачів", isOn: $share.isCounted) }
+}
+
+extension Verdict {
+    var symbol: String { level == .good ? "checkmark.seal.fill" : level == .check ? "exclamationmark.triangle.fill" : "xmark.octagon.fill" }
+    var color: Color { level == .good ? .mint : level == .check ? .lemon : .rose }
+    var answer: String { level == .good ? "Годиться для звіту" : level == .check ? "Перевірте для звіту" : "Не годиться для звіту" }
+}
+
+/// Чи прийме бухгалтерія цей документ і чому.
+struct VerdictCard: View {
+    let verdict: Verdict
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: verdict.symbol).font(.system(size: 18, weight: .semibold)).padding(.top, 1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verdict.answer).font(.wide(15))
+                Text(verdict.title + ". " + verdict.why).font(.ui(12)).fixedSize(horizontal: false, vertical: true)
+                if let u = verdict.link {
+                    Button { NSWorkspace.shared.open(u) } label: { Text("Відкрити чек на сайті податкової").underline() }.buttonStyle(.plain).font(.ui(12, .bold)).padding(.top, 3)
+                }
+            }
+            Spacer(minLength: 0)
+        }.foregroundStyle(Color.night).card(verdict.color, 14).accessibilityElement(children: .contain)
     }
 }
 
@@ -600,6 +636,8 @@ struct Details: View {
             if item.needsDate { hint(item.dateText.isEmpty ? "На чеку не видно дати. Впишіть її або виберіть у календарі." : "Формат: 12/23/26") }
             else if item.checkDate { hint("Місяць і день можна прочитати двома способами. Звірте з чеком.") }
         }.foregroundStyle(Color.night).card(.lilac)
+
+        if let v = item.reading.verdict { VerdictCard(verdict: v) }
 
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {

@@ -87,6 +87,7 @@ final class Store: ObservableObject {
     private func ask(then go: @escaping () -> Void) { afterAnswer.append(go); asking = true }
     func answered() {
         Share.shared.asked = true
+        Task { await Share.shared.count() }
         let go = afterAnswer
         afterAnswer = []
         go.forEach { $0() }
@@ -294,8 +295,9 @@ final class Store: ObservableObject {
             }
         }
         learned = learner.summary
-        let missing = ready.count - dated.count
+        let missing = ready.count - dated.count, wrong = dated.filter { $0.reading.verdict?.level == .bad }.count
         notice = missing == 0 ? "Збережено PDF: \(done)" : "Збережено PDF: \(done). Без дати лишилося: \(missing)"
+        if wrong > 0 { notice! += ". Не годиться для звіту: \(wrong)" }
         if missing > 0 { selection = ready.first { $0.date == nil }?.id }
     }
 

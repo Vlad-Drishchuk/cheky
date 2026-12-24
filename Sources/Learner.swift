@@ -173,13 +173,13 @@ final class Learner {
         }
     }
 
-    /// Одна хибно прочитана цифра в 12-значному номері не заважає впізнати магазин.
+    /// Одна чи дві хибно прочитані цифри в 12-значному номері не заважають впізнати магазин.
     static func sameKey(_ a: String, _ b: String) -> Bool {
         if a == b { return true }
         guard a.allSatisfy(\.isNumber), b.allSatisfy(\.isNumber) else { return false }
         // Код ЄДРПОУ (8 цифр) і податковий номер (12) однієї фірми мають спільні перші 7 цифр.
         if min(a.count, b.count) == 8, max(a.count, b.count) == 12 { return a.prefix(7) == b.prefix(7) }
-        return a.count == 12 && b.count == 12 && zip(a, b).filter { $0 != $1 }.count == 1
+        return a.count == 12 && b.count == 12 && zip(a, b).filter { $0 != $1 }.count <= 2
     }
     private static func grams(_ rows: [String]) -> Set<String> {
         var out = Set<String>()

@@ -15,14 +15,16 @@ final class Share: ObservableObject {
         let (_, answer) = try await URLSession.shared.data(for: r)
         return (answer as? HTTPURLResponse)?.statusCode ?? 0
     }
-    init(defaults: UserDefaults) { self.defaults = defaults; isOn = defaults.bool(forKey: "share") }
+    init(defaults: UserDefaults) { self.defaults = defaults; isOn = defaults.bool(forKey: "share"); isCounted = defaults.object(forKey: "counted") as? Bool ?? true }
 
     @Published var isOn: Bool {
-        didSet { defaults.set(isOn, forKey: "share"); asked = true; if !isOn { waiting = [] } }
+        didSet { defaults.set(isOn, forKey: "share"); if !isOn { waiting = [] } }
     }
+    /// Лічильник користувачів: раз на день випадковий номер цього місяця і версія програми. До відповіді у вікні нічого не йде.
+    @Published var isCounted: Bool { didSet { defaults.set(isCounted, forKey: "counted") } }
     /// Чи людина вже відповіла про спільну базу. Питаємо один раз, перед першими фото.
     var asked: Bool {
-        get { isOn || defaults.bool(forKey: "shareAsked") }
+        get { defaults.bool(forKey: "shareAsked") }
         set { defaults.set(newValue, forKey: "shareAsked") }
     }
     /// Ще не надіслане. Лежить на диску, тож переживає і відсутність інтернету, і закриття програми.
@@ -83,15 +85,26 @@ final class Share: ObservableObject {
     }
 
     func request(_ e: Entry) -> URLRequest {
+        commit("names/\(e.code)_\(voter(e.code))", ["code": e.code, "name": e.name])
+    }
+    private func commit(_ path: String, _ fields: [String: String]) -> URLRequest {
         var r = URLRequest(url: URL(string: "https://firestore.googleapis.com/v1/\(Self.database):commit")!, timeoutInterval: 30)
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try? JSONSerialization.data(withJSONObject: ["writes": [[
-            "update": ["name": "\(Self.database)/names/\(e.code)_\(voter(e.code))",
-                       "fields": ["code": ["stringValue": e.code], "name": ["stringValue": e.name]]],
+            "update": ["name": "\(Self.database)/\(path)", "fields": fields.mapValues { ["stringValue": $0] }],
             "updateTransforms": [["fieldPath": "at", "setToServerValue": "REQUEST_TIME"]],
         ] as [String: Any]]])
         return r
+    }
+
+    /// Щомісяця номер інший, тож місяці між собою не пов'язати. Рахує людей, а не те, що вони роблять.
+    @MainActor func count(now: Date = Date()) async {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.calendar = Calendar(identifier: .gregorian); f.dateFormat = "yyyy-MM-dd"
+        let day = f.string(from: now), month = String(day.prefix(7))
+        guard asked, isCounted, defaults.string(forKey: "countedDay") != day else { return }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+        if (try? await post(commit("seen/\(month)_\(voter(month))", ["month": month, "version": version]))) == 200 { defaults.set(day, forKey: "countedDay") }
     }
 
     private var monitor: NWPathMonitor?, timer: Timer?
@@ -99,10 +112,10 @@ final class Share: ObservableObject {
     @MainActor func watch() {
         guard monitor == nil else { return }
         let m = NWPathMonitor()
-        m.pathUpdateHandler = { p in if p.status == .satisfied { Task { await self.flush() } } }
+        m.pathUpdateHandler = { p in if p.status == .satisfied { Task { await self.flush(); await self.count() } } }
         m.start(queue: .main)
         monitor = m
-        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in Task { await self.flush() } }
+        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in Task { await self.flush(); await self.count() } }
     }
 
     @MainActor func flush() async {

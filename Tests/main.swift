@@ -256,13 +256,72 @@ sharing.post = { r in bodies.append(String(decoding: r.httpBody!, as: UTF8.self)
 sharing.offer(keys: ["42435174"], name: "TOV \"Avantazh-7\"")
 check("share: off by default, nothing queued", "\(sharing.isOn) \(sharing.waiting.count) \(bodies.count)", "false 0 0")
 check("share: not asked yet", "\(sharing.asked)", "false")
-sharing.isOn = true
-check("share: asked once", "\(sharing.asked) \(Share(defaults: box).asked)", "true true")
+await sharing.count(); check("count: silent before the answer", "\(bodies.count)", "0")
+sharing.isOn = true; sharing.asked = true
+check("share: asked once", "\(Share(defaults: box).asked)", "true")
 sharing.offer(keys: ["42435174"], name: "TOV \"Avantazh-7\"")
 await sharing.flush(); check("share: kept while offline", "\(sharing.waiting.count)", "1")
 check("share: kept after restart", "\(Share(defaults: box).waiting.map(\.code))", "[\"42435174\"]")
 answer = 200; await sharing.flush(); check("share: sent", "\(sharing.waiting.count) \(bodies.last!.contains("42435174"))", "0 true")
+let sentBefore = bodies.count; await sharing.count(now: now); await sharing.count(now: now)
+let dec = bodies.last!
+check("count: once a day", "\(bodies.count - sentBefore) \(dec.contains("2026-12_"))", "1 true")
+await sharing.count(now: Naming.parse("11/05/2026")!)
+func number(_ s: String) -> String { Parser.groups("_([0-9a-f]{32})", s).first?[1] ?? "-" }
+check("count: months are not linked", number(dec) != number(bodies.last!) && number(dec).count == 32 ? "different" : "same", "different")
+sharing.isCounted = false; let quiet = bodies.count; await sharing.count(now: Naming.parse("11/06/2026")!)
+check("count: can be turned off", "\(bodies.count - quiet)", "0")
 box.removePersistentDomain(forName: "cheky-share-test")
+
+// Чи годиться для звіту
+func v(_ r: [String], _ qr: [String] = []) -> String { Parser.verdict(r, qr: qr).map { "\($0.level) \($0.title)" } ?? "-" }
+let shop = ["ТОВ \"Приклад\"", "ПН 407201926538", "СУМА 100,00 ГРН"]
+check("verdict: fiscal", v(shop + ["ФН ПРРО 4000000001", "ФІСКАЛЬНИЙ ЧЕК"]), "good Фіскальний чек")
+check("verdict: fiscal with a bonus slip below", v(shop + ["ФН 3000000001", "ФІСКАЛЬНИЙ ЧЕК", "НЕФІСКАЛЬНИЙ ЧЕК"]), "good Фіскальний чек")
+check("verdict: only a non-fiscal slip", v(["Кафе Приклад", "СУМА 100,00", "НЕФІСКАЛЬНИЙ ЧЕК"]), "bad Не фіскальний чек")
+check("verdict: bill with a fiscal number is fine", v(["ГОСТЬОВИЙ РАХУНОК"] + shop + ["ФН 3000000001"]), "good Фіскальний чек")
+check("verdict: copy", v(shop + ["КОПІЯ", "ФН ПРРО 4000000001", "СЛУЖБОВИЙ ЧЕК"]), "good Копія фіскального чека")
+check("verdict: copy without a number", v(shop + ["КОПІЯ"]), "check Копія без фіскального номера")
+check("date: goods note", ["Видаткова накладна № 5 від 16 липня 2026 р.", "Накладна від «16» липня 2026 р.", "Накладна № 5 від 16 липня 20 26 р.", "Від \"16\" липня 2026р."].map { d([$0]) }.joined(separator: " "), "07/16/2026 07/16/2026 07/16/2026 07/16/2026")
+check("date: the note, not the contract", d(["Накладна № 5 від 16 липня 2026 р.", "Договір № 1 від 2 серпня 2026 р.", "Підстава: рахунок від 10.07.2026 12:00"]), "07/16/2026")
+check("verdict: bottom is cut off", v(shop), "check Не видно фіскального номера")
+check("verdict: restaurant bill", v(["Кафе Приклад", "ГОСТЬОВИЙ РАХУНОК", "РАЗОМ ДО СПЛАТИ: 340,00"]), "bad Рахунок із закладу")
+check("verdict: invoice to pay", v(["Рахунок на оплату № 5 від 19 червня 2026 р.", "Постачальник: ФОП Приклад", "ІПН 1234567890"]), "bad Рахунок на оплату")
+check("verdict: goods note", v(["Видаткова накладна № 5 від 16 липня 2026 р.", "Постачальник: ФОП Приклад", "код за ЄДРПОУ 1234567890"]), "good Накладна")
+check("verdict: shop order called a note", v(["Накладна №1", "Продавець:", "Приклад"]), "check Накладна без коду продавця")
+check("verdict: card slip", v(["ПРИКЛАДБАНК", "ФОП Приклад", "ОПЛАТА", "Сума: 160,00 грн", "Мерчант: S1", "AID: A000"]), "bad Чек термінала")
+check("verdict: money transfer", v(["Чек переказу коштів", "ФН ПРРО 4000000001"]), "check Лише підтвердження оплати")
+check("verdict: tax site mentioned on a transfer", v(["Чек переказу коштів", "Платник", "Приклад Олена", "Отримувач", "Назва ТОВ \"Приклад\"", "Сайт ДПС України"]), "check Лише підтвердження оплати")
+check("verdict: tax paid", v(["Платник ФОП", "Імʼя Приклад Олена", "Отримувач", "Назва ГУ ДПС у м. Києві", "Код 37941997"]), "good Сплата податку")
+check("verdict: online receipt for internet", v(["ТОВ \"Приклад\"", "КВИТАНЦІЯ ЄДРПОУ 44222116", "Призначення платежу: інтернет"]), "check Лише підтвердження оплати")
+check("verdict: link only to the tax site", Parser.verdict(shop, qr: ["https://cabinet.tax.gov.ua.evil.com/cashregs/check?id=1"])?.link == nil ? "none" : "link", "none")
+
+check("sum: 3.109,50", t(["Загальна сума: 3.109,50", "Загальна сума: Три тисячі сто девʼять гривень 50 копійок"]), "3109.50")
+check("sum: 6,164.00", t(["Разом до 6,164.00", "сплати:"]), "6164.00")
+check("sum: 2'139.70", t(["СУМА 2'139.70"]), "2139.70")
+check("sum: tax next to the word sum", t(["1669.80", "СУМА 278.30", "ПДВ А = 20.00%"]), "1669.80?")
+check("sum: from the tax QR", Parser.total(["СУМА 5.67"], qr: ["https://cabinet.tax.gov.ua/cashregs/check?id=1&sm=514.00&fn=4000000001"])?.amount ?? "-", "514.00")
+check("bank code is not the seller", Parser.keys(["Р/р у банку, МФО 336677, ЄДРПОУ 14360570", "код за ЄДРПОУ 1234567890"], qr: []).joined(separator: ","), "1234567890")
+check("goods note supplier", Latin.name(s(["Видаткова накладна № 5", "Постачальник: ФОП Зор\"янів Іван Васильович", "P/p UA000000000000000000000000000"])), "PE \"Zorianiv Ivan\"")
+check("private enterprise", Latin.name(s(["ПРИВАТНЕ ПІДПРИЄМСТВО", "\"ЗОРЯ-СЕРВІС\"", "Аптека"])), "PP \"ZORIa-SERVIS\"")
+check("transfer: name on the next rows", Latin.name(s(["Чек переказу коштів", "ПЛАТНИК", "Найменування/ПІБ:", "Приклад Олена", "ОТРИМУВАЧ", "Найменування/ПІБ:", "Фізична особа-підприємець Зразок Ірина", "Олександрівна", "Номер рахунку:"]), isPayment: true), "PE \"Zrazok Iryna\"")
+
+// Два чеки на одному фото
+func many(_ name: String, _ items: [(CGImage, [CGPoint])], _ bg: (CGFloat, CGFloat, CGFloat), _ want: String) {
+    let img = try! Imaging.load(scene(name, items, bg: bg)), found = Imaging.findReceipts(img, learner: fresh)
+    let got = found.enumerated().map { i, f -> String in
+        let s = try! Imaging.scan(img, quad: f.quad, learner: fresh); try! s.jpeg.write(to: out.appendingPathComponent("crop-\(name)-\(i).jpg"))
+        return s.reading.date.map(full.string) ?? "-"
+    }.sorted()
+    check("photo \(name)", got.joined(separator: " "), want)
+}
+let white: (CGFloat, CGFloat, CGFloat) = (0.86, 0.86, 0.85)
+many("side by side, close", [(atb, [P(250, 3300), P(1450, 3300), P(1450, 1400), P(250, 1400)]), (fop, [P(1500, 3300), P(2700, 3300), P(2700, 1400), P(1500, 1400)])], grey, "12/05/2026 12/21/2026")
+many("side by side, white table", [(atb, [P(230, 3300), P(1380, 3380), P(1420, 1400), P(200, 1380)]), (fop, [P(1600, 3450), P(2800, 3350), P(2780, 1420), P(1580, 1460)])], white, "12/05/2026 12/21/2026")
+many("both tilted", [(atb, [P(500, 3600), P(1600, 3350), P(1200, 1500), P(100, 1750)]), (fop, [P(1750, 3300), P(2850, 3050), P(2450, 1200), P(1350, 1450)])], wood, "12/05/2026 12/21/2026")
+many("one above another", [(atb, [P(900, 3900), P(2000, 3900), P(2000, 2150), P(900, 2150)]), (silpo, [P(900, 1950), P(2000, 1950), P(2000, 100), P(900, 100)])], grey, "12/05/2026 12/19/2026")
+many("two on their side", [(atb, [P(2700, 3700), P(2700, 2500), P(800, 2500), P(800, 3700)]), (fop, [P(2700, 2200), P(2700, 1000), P(800, 1000), P(800, 2200)])], wood, "12/05/2026 12/21/2026")
+many("three", [(atb, [P(80, 3000), P(980, 3000), P(980, 1500), P(80, 1500)]), (fop, [P(1040, 3000), P(1940, 3000), P(1940, 1500), P(1040, 1500)]), (silpo, [P(2000, 3000), P(2900, 3000), P(2900, 1500), P(2000, 1500)])], grey, "12/05/2026 12/19/2026 12/21/2026")
 
 // Справжні чеки (не входять у проєкт): другий аргумент — папка з 1.jpg… і expected.json
 if CommandLine.arguments.count > 2 {
