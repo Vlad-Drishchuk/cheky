@@ -77,9 +77,7 @@ import SwiftUI
         print("повідомлення:", store.notice ?? "-", "| вибрано:", store.selected!.url.lastPathComponent)
         print(try! FileManager.default.contentsOfDirectory(atPath: pdfs.path).sorted())
         store.session.save(store.items, wait: true)
-        print("після збереження в запасі:", Session(dir: store.session.dir).load(store.learner).count, "| місяці:", store.months.map(\.title))
-        store.report(store.months[0], show: false); while store.reporting { try? await Task.sleep(for: .milliseconds(100)) }
-        print("звіт:", store.notice ?? "-", (try? FileManager.default.subpathsOfDirectory(atPath: pdfs.path).filter { $0.hasSuffix("xlsx") }) ?? [])
+        print("після збереження в запасі:", Session(dir: store.session.dir).load(store.learner).count)
         let n = try! FileManager.default.contentsOfDirectory(atPath: pdfs.path).count
         store.update(store.items[6].id) { $0.supplier = "H&M"; $0.supplierEdited = true; $0.savedURL = nil }
         store.save([store.items[6]])
@@ -95,12 +93,28 @@ import SwiftUI
         let again = store.items[2].part.url; store.clear(); store.add([again]); await settle(); try? await Task.sleep(for: .seconds(1))
         print("повтор у папці:", store.items.map(where_))
         store.save(store.items); print("окремо зберігся:", store.unsaved.isEmpty)
+        // Підпапки збоку: нова, вибір папки місяця, без підпапки, видалена.
+        func again_() -> String { store.update(store.items[0].id) { $0.savedURL = nil }; store.save(store.items); return store.items[0].savedURL!.deletingLastPathComponent().lastPathComponent }
+        store.makeSub(" Табір/літо "); print("підпапка:", again_(), "| список:", store.subs)
+        await shot("j-subs")
+        do {
+            let v = NSHostingView(rootView: Targets {}.environmentObject(store).padding(12).frame(width: 270).foregroundStyle(Color.ink).background(Color.white)); v.appearance = NSAppearance(named: .aqua)
+            let w = NSWindow(contentRect: .init(origin: .zero, size: v.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false; w.contentView = v; try? await Task.sleep(for: .milliseconds(500))
+            let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: rep)
+            try! rep.representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent("k-where.png"))
+        }
+        store.update(store.items[0].id) { $0.savedURL = nil }; store.askWhere(); print("питає, куди:", store.choosing); store.choosing = false
+        store.pick(pdfs.appendingPathComponent("Липень 26")); print("вибрано місяць:", again_(), "| корінь той самий:", store.place!.lastPathComponent == pdfs.lastPathComponent)
+        store.save(into: nil); print("без підпапки:", again_() == pdfs.lastPathComponent)
+        store.save(into: "Табір:літо"); try! FileManager.default.removeItem(at: pdfs.appendingPathComponent("Табір:літо")); store.findSubs(); print("видалена:", store.sub ?? "нема", "|", store.notice ?? "-")
+        store.saveByMonth(); print("за місяцями:", again_())
         store.add([files[1]]); store.clear() // очистити, поки ще читається
         await settle(); try? await Task.sleep(for: .seconds(4))
         await shot("h-cleared")
         print("після очищення: чеків", store.items.count, "| у запасі", Session(dir: store.session.dir).load(store.learner).count,
               "| PDF", kept, "→", (try? FileManager.default.subpathsOfDirectory(atPath: pdfs.path).filter { $0.hasSuffix(".pdf") }.count) ?? 0, "| оригінали на місці:", files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
-        for k in ["folder", "share", "shareAsked2", "shareWaiting", "counted", "countedDay"] { UserDefaults.standard.removeObject(forKey: k) }
+        for k in ["folder", "byMonth", "sub", "share", "shareAsked2", "shareWaiting", "counted", "countedDay"] { UserDefaults.standard.removeObject(forKey: k) }
         exit(0)
     }
 }

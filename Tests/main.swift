@@ -379,24 +379,13 @@ do {
     check("card inside pdf", Card(pdf: a).map { "\($0.amount) \($0.purpose) \($0.level)" } ?? "-", "100.50 club, supplies Годиться")
     try! fm.moveItem(at: moved, to: dec.appendingPathComponent("12:06:26 Nova nazva.pdf"))
     try! fm.moveItem(at: a, to: root.appendingPathComponent(a.lastPathComponent))
-    check("months with receipts", Months.all(dec).map(\.title).joined(), "Грудень 26")
-    let lines = MonthReport.lines(Months.files(.init(year: 2026, month: 12), chosen: dec), learner: fresh)
-    check("report lines", lines.map { "\($0.date.map(Naming.screen.string) ?? "-") \($0.supplier) \($0.amount) \($0.level)" }.joined(separator: "|"), "12/01/26 Kafe: Pryklad 3000.00 Не годиться|12/06/26 Nova nazva  Годиться|12/23/26 TOV \"A & B\" <x> 1.05 Годиться|12/23/26 TOV \"A & B\" <x> 100.50 Годиться")
-    check("report: doubtful sums are named", "\(lines[1].why.hasPrefix("Суму не прочитано")) \(lines[2].why.hasPrefix("Звірте суму"))", "true true")
+    check("saved receipts, in months and loose", Months.files(dec).map(Naming.shown).sorted().joined(separator: "|"), "12/01/26 Kafe- Pryklad.pdf|12/06/26 Nova nazva.pdf|12/23/26 TOV \"A & B\" <x> 2.pdf|12/23/26 TOV \"A & B\" <x>.pdf")
+    try! fm.createDirectory(at: root.appendingPathComponent("Програма.app"), withIntermediateDirectories: true)
+    check("subfolders to choose", Months.subfolders(dec).joined(separator: "|"), "Iheltym 26|Листопад 26|Інше")
     // Повтор: за номером чека з QR або за датою, сумою й постачальником
     let one = Stub(date: "12/23/26", supplier: "TOV \"A\"", amount: "5.00", stamp: "4000000001/7")
     func twin(_ d: String, _ s: String, _ a: String, _ n: String?) -> Bool { one.same(Stub(date: d, supplier: s, amount: a, stamp: n)) }
     check("twin", "\(twin("", "", "", "4000000001/7")) \(twin("12/23/26", "TOV \"A\"", "5.00", "4000000001/8")) \(twin("12/23/26", "tov \"a\"", "5.00", nil)) \(twin("12/23/26", "TOV \"A\"", "6.00", nil)) \(Stub(date: "", supplier: "", amount: "", stamp: nil).same(Stub(date: "", supplier: "", amount: "", stamp: nil)))", "true false true false false")
-    let twice = out.appendingPathComponent("twice"); try? fm.removeItem(at: twice); try! fm.createDirectory(at: twice, withIntermediateDirectories: true)
-    for n in ["12:23:26 A.pdf", "12:23:26 A 2.pdf"] { try! Imaging.pdf([sc], title: "A", keywords: Card(date: Naming.parse("12/23/26")!, supplier: "A", purpose: "", amount: "5.00", verdict: good, check: false).keywords).write(to: twice.appendingPathComponent(n)) }
-    check("report: same receipt twice", MonthReport.lines(["12:23:26 A.pdf", "12:23:26 A 2.pdf"].map { twice.appendingPathComponent($0) }, learner: fresh).map { "\($0.level) \($0.why.hasPrefix("Схожий чек уже є: 12/23/26 A.pdf"))" }.joined(separator: "|"), "Годиться false|Перевірити true")
-    let x = out.appendingPathComponent("report.xlsx"); try! MonthReport.xlsx(lines, title: "Грудень 26").write(to: x)
-    let p = Process(), pipe = Pipe(); p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip"); p.arguments = ["-p", x.path, "xl/worksheets/sheet1.xml"]; p.standardOutput = pipe; try! p.run()
-    let xml = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
-    check("excel: opens, sums, escapes", "\(p.terminationStatus) \((try? XMLDocument(xmlString: xml)) != nil) \(xml.contains("<v>3101.55</v>")) \(xml.contains("<v>101.55</v>")) \(xml.contains("A &amp; B")) \(xml.contains("<c r=\"A2\" s=\"2\"><v>46357</v>"))", "0 true true true true true")
-    try! Imaging.pdf([sc], title: "t", keywords: Card(date: Naming.parse("11/13/26")!, supplier: "State Tax", purpose: "", amount: "5", verdict: good, check: false).keywords).write(to: root.appendingPathComponent("Листопад 26/11:13:25 military tax.pdf"))
-    check("report: purpose in the file name, wrong year", MonthReport.lines(Months.files(.init(year: 2026, month: 11), chosen: dec), month: .init(year: 2026, month: 11), learner: fresh).map { "\($0.supplier)|\($0.purpose)|\($0.why.prefix(24))" }.joined(), "State Tax|military tax|Дата не з цього місяця, ")
-    check("excel: empty month is still a file", "\(MonthReport.xlsx([], title: "Січень 27").count > 1000)", "true")
 }
 
 // Справжні чеки (не входять у проєкт): другий аргумент — папка з 1.jpg… і expected.json

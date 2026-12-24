@@ -156,9 +156,8 @@ struct ChekyApp: App {
                 Button("Додати фото…") { store.openPanel() }.keyboardShortcut("o")
             }
             CommandGroup(replacing: .saveItem) {
-                Button("Зберегти всі PDF") { store.save(store.unsaved) }.keyboardShortcut("s").disabled(store.unsaved.isEmpty)
-                Button("Змінити папку для PDF…") { store.chooseFolder() }
-                Menu("Звіт в Excel") { ReportMonths() }.disabled(store.months.isEmpty || store.reporting)
+                Button("Зберегти всі PDF…") { store.askWhere() }.keyboardShortcut("s").disabled(store.unsaved.isEmpty)
+                Button("Папка для PDF…") { store.chooseFolder() }
             }
             CommandMenu("Чек") {
                 Button("Копіювати постачальника") { if let i = store.selected { store.copy(i.supplier, as: "supplier") } }.keyboardShortcut("c", modifiers: [.command, .shift])
@@ -313,15 +312,6 @@ struct Rail: View {
             group("Список")
             Button { store.openPanel() } label: { line("Додати фото", "plus", .pink) }
             Button { store.askClear() } label: { line("Очистити список", "trash") }.disabled(store.items.isEmpty).help("Прибрати всі чеки зі списку. Збережені PDF залишаться.")
-            group("Папка для PDF").padding(.top, 16)
-            if let f = store.folder {
-                Button { NSWorkspace.shared.open(Months.base(f)) } label: { line(Months.base(f).lastPathComponent, "folder") }.help("Відкрити: \(Months.base(f).path)")
-            }
-            Button { store.chooseFolder() } label: { line(store.folder == nil ? "Вибрати папку" : "Змінити папку", "folder.badge.gearshape") }
-            if !store.months.isEmpty {
-                Menu { ReportMonths() } label: { line("Звіт в Excel", "tablecells") }
-                    .menuStyle(.button).menuIndicator(.hidden).disabled(store.reporting).help("Таблиця за місяць: дати, суми й що не годиться")
-            }
             Spacer(minLength: 16)
             Memory().padding(.horizontal, 12)
         }
@@ -340,12 +330,54 @@ struct Rail: View {
         }.foregroundStyle(c)
     }
 }
+/// Віконце кнопки «Зберегти всі»: за місяцями, просто в папку або в одну з підпапок. Клік одразу зберігає.
+struct Targets: View {
+    @EnvironmentObject var store: Store
+    var save: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text("Куди зберегти?").font(.wide(17))
+                Spacer()
+                Button { if store.newSub() { save() } } label: { Image(systemName: "plus").font(.system(size: 12, weight: .semibold)).frame(width: 24, height: 24).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).help("Нова підпапка").accessibilityLabel("Нова підпапка")
+            }.padding(.leading, 12).padding(.trailing, 6).padding(.bottom, 6)
+            ScrollView {
+                VStack(spacing: 2) {
+                    row("За місяцями", "calendar", store.byMonth, "Програма сама вибере папку: «Грудень 26», «Січень 27»") { store.saveByMonth() }
+                    row("Без підпапки", "tray.and.arrow.down", !store.byMonth && store.sub == nil, "Просто в «\(store.place?.lastPathComponent ?? "")»") { store.save(into: nil) }
+                    ForEach(store.subs, id: \.self) { s in
+                        let shown = s.replacingOccurrences(of: ":", with: "/")
+                        row(shown, "folder", !store.byMonth && store.sub == s, "Усі PDF підуть у «\(shown)»") { store.save(into: s) }
+                    }
+                }
+            }.frame(height: min(CGFloat(store.subs.count + 2) * 36, 330))
+            Divider().padding(.vertical, 4)
+            Button { if store.chooseFolder() { save() } } label: { label("Інша папка…", "folder.badge.gearshape") }.help("Зараз: \(store.place?.path ?? "")")
+        }
+        .buttonStyle(RailButton(dark: false))
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in store.findSubs() }
+    }
+    private func label(_ t: String, _ icon: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 13, weight: .medium)).frame(width: 18)
+            Text(t).font(.ui(13, .medium)).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+    }
+    private func row(_ t: String, _ icon: String, _ on: Bool, _ help: String, _ go: @escaping () -> Void) -> some View {
+        Button { go(); save() } label: { label(t, icon) }
+            .background(on ? Color.pink : .clear, in: Capsule())
+            .help(help).accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
 struct RailButton: ButtonStyle {
+    var dark = true
     @Environment(\.isEnabled) var on
     @Local private var over = false
     func makeBody(configuration c: Configuration) -> some View {
         c.label.padding(.horizontal, 12).frame(height: 34)
-            .background(Color.white.opacity(c.isPressed ? 0.22 : over && on ? 0.12 : 0), in: Capsule())
+            .background((dark ? Color.white : .black).opacity((c.isPressed ? 0.22 : over && on ? 0.12 : 0) * (dark ? 1 : 0.6)), in: Capsule())
             .contentShape(Capsule()).opacity(on ? 1 : 0.4).onHover { over = $0 }
     }
 }
@@ -373,17 +405,15 @@ struct Sidebar: View {
                 } else if let n = store.notice {
                     Text(n).font(.ui(12)).foregroundStyle(Color.ink).fixedSize(horizontal: false, vertical: true)
                 }
-                Button(store.unsaved.isEmpty ? "Усе збережено" : "Зберегти всі PDF (\(store.unsaved.count))") { store.save(store.unsaved) }
+                Button(store.unsaved.isEmpty ? "Усе збережено" : "Зберегти всі PDF (\(store.unsaved.count))") { store.askWhere() }
                     .buttonStyle(Solid()).disabled(store.unsaved.isEmpty)
+                    .popover(isPresented: $store.choosing, arrowEdge: .trailing) {
+                        Targets { store.choosing = false; store.save(store.unsaved) }.environmentObject(store)
+                            .padding(12).frame(width: 270).foregroundStyle(Color.ink).preferredColorScheme(.light)
+                    }
             }.padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 14)
         }
     }
-}
-
-/// Місяці, за які є PDF.
-struct ReportMonths: View {
-    @ObservedObject var store = Store.shared
-    var body: some View { ForEach(store.months, id: \.self) { m in Button(m.title) { store.report(m) } } }
 }
 
 struct Row: View {
@@ -811,7 +841,7 @@ struct Details: View {
                 Button("Показати у Finder") { NSWorkspace.shared.activateFileViewerSelecting([u]) }.buttonStyle(.plain).font(.ui(13, .medium)).foregroundStyle(Color.carbon)
             } else {
                 Text(item.date.map { Naming.title($0, item.supplier) + ".pdf" } ?? "Спершу потрібна дата").font(.ui(13, .medium)).fixedSize(horizontal: false, vertical: true)
-                if let d = item.date { Text("У папку «\(store.folder.map { Months.folder(for: d, chosen: $0).lastPathComponent } ?? Months.Month(d).title)»").font(.ui(12)).foregroundStyle(Color.soft) }
+                if let d = item.date { Text("У папку «\(store.target(d)?.lastPathComponent ?? (store.byMonth ? Months.Month(d).title : "ще не вибрано"))»").font(.ui(12)).foregroundStyle(Color.soft) }
                 Button("Зберегти лише цей") { store.save([item]) }.buttonStyle(.plain).font(.ui(13, .medium)).foregroundStyle(Color.carbon).disabled(item.date == nil || item.scans.isEmpty)
             }
         }.padding(.horizontal, 6).padding(.top, 8)
