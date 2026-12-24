@@ -27,7 +27,11 @@ extension Color {
     static let pink = one(0xFBA3FF)
 }
 extension Font {
-    static func wide(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font { .system(size: size, weight: weight).width(.expanded) }
+    /// Exo 2 — заголовки й великі цифри, Ubuntu — решта тексту. Файли лежать у Fonts і вбудовані в програму.
+    static func wide(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font { .custom(weight == .bold ? "Exo2-Bold" : "Exo2-SemiBold", fixedSize: size) }
+    static func ui(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .custom(weight == .regular ? "Ubuntu-Regular" : weight == .medium ? "Ubuntu-Medium" : "Ubuntu-Bold", fixedSize: size)
+    }
 }
 extension View {
     func card(_ c: Color, _ pad: CGFloat = 16) -> some View { padding(pad).background(c, in: RoundedRectangle(cornerRadius: 22, style: .continuous)) }
@@ -56,7 +60,7 @@ struct Solid: ButtonStyle {
     var fill = Color.ink, text = Color.desk
     @Environment(\.isEnabled) var on
     func makeBody(configuration c: Configuration) -> some View {
-        c.label.font(.system(size: 13, weight: .semibold)).foregroundStyle(text)
+        c.label.font(.ui(13, .semibold)).foregroundStyle(text)
             .frame(maxWidth: .infinity).frame(height: 42)
             .background(fill.opacity(!on ? 0.35 : c.isPressed ? 0.8 : 1), in: Capsule())
             .contentShape(Capsule())
@@ -65,7 +69,7 @@ struct Solid: ButtonStyle {
 struct Quiet: ButtonStyle {
     @Environment(\.isEnabled) var on
     func makeBody(configuration c: Configuration) -> some View {
-        c.label.font(.system(size: 13, weight: .medium)).foregroundStyle(Color.ink)
+        c.label.font(.ui(13, .medium)).foregroundStyle(Color.ink)
             .padding(.horizontal, 14).frame(height: 34)
             .background(Color.sheet.opacity(c.isPressed ? 0.6 : 1), in: Capsule())
             .overlay(Capsule().strokeBorder(Color.line))
@@ -77,7 +81,7 @@ struct Dock: ButtonStyle {
     var main = false
     @Environment(\.isEnabled) var on
     func makeBody(configuration c: Configuration) -> some View {
-        c.label.font(.system(size: 13, weight: .medium)).foregroundStyle(main ? Color.night : .white)
+        c.label.font(.ui(13, .medium)).foregroundStyle(main ? Color.night : .white)
             .padding(.horizontal, 16).frame(height: 40)
             .background(main ? Color.white : Color.white.opacity(c.isPressed ? 0.15 : 0), in: Capsule())
             .contentShape(Capsule()).opacity(on ? 1 : 0.4)
@@ -155,6 +159,7 @@ struct Root: View {
                 }
             }
         }
+        .font(.ui(13))
         .background(Color.desk)
         .foregroundStyle(Color.ink)
         .tint(.carbon)
@@ -192,7 +197,7 @@ struct Empty: View {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Киньте сюди\nфото чеків").font(.wide(36, .bold)).lineSpacing(2).fixedSize()
-                    Text("JPG, HEIC, PNG або PDF").font(.system(size: 14)).padding(.top, 10)
+                    Text("JPG, HEIC, PNG або PDF").font(.ui(14)).padding(.top, 10)
                     Button("Вибрати фото") { store.openPanel() }.buttonStyle(Solid(fill: .night, text: .white)).frame(width: 170).padding(.top, 26)
                 }
                 Spacer(minLength: 0)
@@ -207,7 +212,7 @@ struct Empty: View {
             }
             if store.warmingUp {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Готую розпізнавання. Перший запуск може тривати до двох хвилин.") }
-                    .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 8)
+                    .font(.ui(12)).foregroundStyle(Color.soft).padding(.top, 8)
             }
         }
         .frame(width: 700).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -216,7 +221,7 @@ struct Empty: View {
         VStack(alignment: .leading, spacing: 4) {
             Image(systemName: icon).font(.system(size: 15, weight: .semibold)).frame(width: 34, height: 34).background(Color.white.opacity(0.42), in: Circle()).padding(.bottom, 12)
             Text(title).font(.wide(17))
-            Text(text).font(.system(size: 13))
+            Text(text).font(.ui(13))
         }
         .foregroundStyle(Color.night).frame(maxWidth: .infinity, alignment: .leading).card(color, 18)
     }
@@ -274,18 +279,18 @@ struct Sidebar: View {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text(store.warmingUp ? "Готую розпізнавання, до двох хвилин" : "Обробляю, лишилося \(store.pending)")
-                    }.font(.system(size: 12)).foregroundStyle(Color.soft)
+                    }.font(.ui(12)).foregroundStyle(Color.soft)
                 } else if let n = store.notice {
-                    Text(n).font(.system(size: 12)).foregroundStyle(Color.ink).fixedSize(horizontal: false, vertical: true)
+                    Text(n).font(.ui(12)).foregroundStyle(Color.ink).fixedSize(horizontal: false, vertical: true)
                 }
                 Button(store.unsaved.isEmpty ? "Усе збережено" : "Зберегти всі PDF (\(store.unsaved.count))") { store.save(store.unsaved) }
                     .buttonStyle(Solid()).disabled(store.unsaved.isEmpty)
                 Button { store.openPanel() } label: { Label("Додати фото", systemImage: "plus").frame(maxWidth: .infinity) }.buttonStyle(Quiet())
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Папка для PDF").font(.system(size: 12)).foregroundStyle(Color.soft)
+                    Text("Папка для PDF").font(.ui(12)).foregroundStyle(Color.soft)
                     if let f = store.folder {
                         Button { NSWorkspace.shared.open(f) } label: { Label(f.lastPathComponent, systemImage: "folder").lineLimit(1).truncationMode(.middle) }
-                            .buttonStyle(.plain).font(.system(size: 13, weight: .medium)).help("Відкрити: \(f.path)")
+                            .buttonStyle(.plain).font(.ui(13, .medium)).help("Відкрити: \(f.path)")
                     }
                     Button { store.chooseFolder() } label: { Text(store.folder == nil ? "Вибрати папку" : "Змінити папку").frame(maxWidth: .infinity) }
                         .buttonStyle(Quiet())
@@ -306,8 +311,8 @@ struct Row: View {
                     if let p = item.parts[0].scan?.preview { Image(nsImage: p).resizable().scaledToFill().frame(width: 36, height: 46, alignment: .top) }
                 }.frame(width: 36, height: 46).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                    status.font(.system(size: 12)).lineLimit(1)
+                    Text(title).font(.ui(13, .medium)).lineLimit(1)
+                    status.font(.ui(12)).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
@@ -360,7 +365,7 @@ struct Stage: View {
                             Button { store.rotate(it.id) } label: { Label("Повернути", systemImage: "rotate.right") }.disabled(it.part.scan == nil)
                             if it.parts.count > 1 {
                                 Button { store.update(it.id) { $0.at -= 1 } } label: { Image(systemName: "chevron.left") }.disabled(it.at == 0).help("Попередня сторінка").accessibilityLabel("Попередня сторінка")
-                                Text("\(it.at + 1) з \(it.parts.count)").font(.system(size: 13, weight: .medium)).monospacedDigit().foregroundStyle(.white).fixedSize()
+                                Text("\(it.at + 1) з \(it.parts.count)").font(.ui(13, .medium)).monospacedDigit().foregroundStyle(.white).fixedSize()
                                 Button { store.update(it.id) { $0.at += 1 } } label: { Image(systemName: "chevron.right") }.disabled(it.at == it.parts.count - 1).help("Наступна сторінка").accessibilityLabel("Наступна сторінка")
                             }
                         }.buttonStyle(Dock()).padding(5).background(Color.dock, in: Capsule())
@@ -478,17 +483,17 @@ struct Memory: View {
         let l = store.learned
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Локальний ШІ").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.ink)
+                Text("Локальний ШІ").font(.ui(12, .semibold)).foregroundStyle(Color.ink)
                 Spacer()
-                Text(store.learnedSize).font(.system(size: 12, weight: .semibold)).monospacedDigit().foregroundStyle(Color.ink)
+                Text(store.learnedSize).font(.ui(12, .semibold)).monospacedDigit().foregroundStyle(Color.ink)
                     .help("Стільки місця на цьому Mac займає навчене. Сама модель розпізнавання вбудована в macOS.")
             }
             Text("Уже знає компаній: \(store.builtIn.shops)." + (l.receipts == 0
                  ? " Далі вчиться на твоїх чеках." : " Від тебе вивчив чеків: \(l.receipts), магазинів: \(l.shops), обрізок: \(l.crops)."))
-                .font(.system(size: 12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
-            ShareToggle().font(.system(size: 12, weight: .medium)).padding(.top, 8)
+                .font(.ui(12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
+            ShareToggle().font(.ui(12, .medium)).padding(.top, 8)
             ShareWaiting()
-            Button("Що саме надсилається") { explain = true }.buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.carbon)
+            Button("Що саме надсилається") { explain = true }.buttonStyle(.plain).font(.ui(12, .medium)).foregroundStyle(Color.carbon)
                 .popover(isPresented: $explain) { ShareInfo() }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -506,7 +511,7 @@ struct ShareWaiting: View {
     var body: some View {
         if !share.waiting.isEmpty {
             Text("Чекає на відправку: \(share.waiting.count). Надішлеться, коли буде інтернет.")
-                .font(.system(size: 12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
+                .font(.ui(12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -519,9 +524,9 @@ struct AskShare: View {
             Text("Допоможете вчити\nзагальну базу?").font(.wide(22, .bold)).fixedSize().padding([.horizontal, .top], 18)
             ShareInfo()
             VStack(alignment: .leading, spacing: 12) {
-                ShareToggle().font(.system(size: 14, weight: .semibold))
+                ShareToggle().font(.ui(14, .semibold))
                 Text("Без інтернету назви чекають на цьому Mac і надсилаються пізніше. Галочку можна змінити будь-коли в меню «Чеки».")
-                    .font(.system(size: 12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
+                    .font(.ui(12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
                 Button("Продовжити", action: done).buttonStyle(Solid()).keyboardShortcut(.defaultAction)
             }.padding([.horizontal, .bottom], 18)
         }
@@ -534,12 +539,12 @@ struct ShareInfo: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Лише код і назва компанії").font(.wide(15))
             Text("Коли ви виправили постачальника і зберегли чек, програма надсилає:")
-            Text("42435174\nTOV \"Avantazh-7\"").font(.system(size: 13, weight: .semibold).monospacedDigit()).foregroundStyle(Color.night).frame(maxWidth: .infinity, alignment: .leading).card(.sky, 12)
+            Text("42435174\nTOV \"Avantazh-7\"").font(.ui(13, .semibold).monospacedDigit()).foregroundStyle(Color.night).frame(maxWidth: .infinity, alignment: .leading).card(.sky, 12)
             Text("і випадковий номер, щоб один комп'ютер мав один голос. Як і будь-який сайт, сервер Google бачить IP-адресу.")
             Text("Ніколи не надсилаються фото, PDF, суми, дати, призначення, картки, банківські квитанції, імена та ФОП.")
             Text("Перевірені назви отримують усі користувачі програми.").foregroundStyle(Color.soft)
         }
-        .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true).padding(18).frame(minWidth: 320, idealWidth: 320, maxWidth: 356)
+        .font(.ui(13)).fixedSize(horizontal: false, vertical: true).padding(18).frame(minWidth: 320, idealWidth: 320, maxWidth: 356)
     }
 }
 
@@ -554,7 +559,7 @@ struct UpdateBanner: View {
         }
     }
     private func bar<V: View>(_ t: String, @ViewBuilder _ action: () -> V) -> some View {
-        HStack(spacing: 14) { Text(t).font(.system(size: 13, weight: .medium)); action().buttonStyle(Quiet()) }
+        HStack(spacing: 14) { Text(t).font(.ui(13, .medium)); action().buttonStyle(Quiet()) }
             .foregroundStyle(Color.night).frame(maxWidth: .infinity).padding(.vertical, 8).background(Color.lilac)
     }
 }
@@ -634,7 +639,7 @@ struct Details: View {
                 TextField("", text: Binding(get: { item.purpose }, set: { v in
                     guard v != item.purpose else { return }
                     store.update(item.id) { $0.purpose = v; $0.purposeEdited = true }
-                }), prompt: prompt("club supplies"), axis: .vertical).textFieldStyle(.plain).font(.system(size: 15, weight: .semibold)).lineLimit(1...3)
+                }), prompt: prompt("club supplies"), axis: .vertical).textFieldStyle(.plain).font(.ui(15, .semibold)).lineLimit(1...3)
                 Spacer(minLength: 0)
             }.foregroundStyle(Color.night).frame(maxWidth: .infinity, maxHeight: .infinity).card(.pink, 14)
         }.fixedSize(horizontal: false, vertical: true)
@@ -651,11 +656,11 @@ struct Details: View {
 
         VStack(alignment: .leading, spacing: 4) {
             if let u = item.savedURL {
-                Text(Naming.shown(u)).font(.system(size: 13, weight: .medium)).textSelection(.enabled)
-                Button("Показати у Finder") { NSWorkspace.shared.activateFileViewerSelecting([u]) }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.carbon)
+                Text(Naming.shown(u)).font(.ui(13, .medium)).textSelection(.enabled)
+                Button("Показати у Finder") { NSWorkspace.shared.activateFileViewerSelecting([u]) }.buttonStyle(.plain).font(.ui(13, .medium)).foregroundStyle(Color.carbon)
             } else {
-                Text(item.date.map { Naming.title($0, item.supplier) + ".pdf" } ?? "Спершу потрібна дата").font(.system(size: 13, weight: .medium)).fixedSize(horizontal: false, vertical: true)
-                Button("Зберегти лише цей") { store.save([item]) }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.carbon).disabled(item.date == nil || item.scans.isEmpty)
+                Text(item.date.map { Naming.title($0, item.supplier) + ".pdf" } ?? "Спершу потрібна дата").font(.ui(13, .medium)).fixedSize(horizontal: false, vertical: true)
+                Button("Зберегти лише цей") { store.save([item]) }.buttonStyle(.plain).font(.ui(13, .medium)).foregroundStyle(Color.carbon).disabled(item.date == nil || item.scans.isEmpty)
             }
         }.padding(.horizontal, 6).padding(.top, 8)
     }
@@ -664,8 +669,8 @@ struct Details: View {
             .buttonStyle(Round()).disabled(text.isEmpty).help(help).accessibilityLabel(help)
     }
     private func prompt(_ s: String) -> Text { Text(s).foregroundStyle(Color.night.opacity(0.3)) }
-    private func label(_ s: String) -> some View { Text(s).font(.system(size: 12, weight: .medium)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading) }
+    private func label(_ s: String) -> some View { Text(s).font(.ui(12, .medium)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading) }
     private func hint(_ s: String) -> some View {
-        Label(s, systemImage: "exclamationmark.circle.fill").font(.system(size: 12, weight: .medium)).padding(.top, 2).fixedSize(horizontal: false, vertical: true)
+        Label(s, systemImage: "exclamationmark.circle.fill").font(.ui(12, .medium)).padding(.top, 2).fixedSize(horizontal: false, vertical: true)
     }
 }

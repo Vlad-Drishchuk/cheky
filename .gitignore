@@ -5,6 +5,7 @@
 !/Tests/
 !/Tools/
 !/Shared/
+!/Fonts/
 !/collect.sh
 !/firebase.json
 !/firestore.rules

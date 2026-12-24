@@ -15,6 +15,7 @@ for p in $P; do wait $p; done
 lipo -create "$T/arm64" "$T/x86_64" -output "$A/Contents/MacOS/Cheky"
 KEY=$(cat UPDATE_KEY.pub)
 cp Sources/seed.json "$A/Contents/Resources/"
+cp -R Fonts "$A/Contents/Resources/"
 cat > "$A/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -30,6 +31,7 @@ cat > "$A/Contents/Info.plist" <<P
 <key>ChekyRepo</key><string>$REPO</string>
 <key>ChekyUpdateKey</key><string>$KEY</string>
 <key>CFBundleDevelopmentRegion</key><string>uk</string>
+<key>ATSApplicationFontsPath</key><string>Fonts</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleDocumentTypes</key><array><dict>

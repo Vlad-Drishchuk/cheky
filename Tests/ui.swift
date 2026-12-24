@@ -8,6 +8,9 @@ import SwiftUI
         try! FileManager.default.createDirectory(at: pdfs, withIntermediateDirectories: true)
         Learner.defaultURL = pdfs.appendingPathComponent("learning.json")
         NSApplication.shared.setActivationPolicy(.prohibited)
+        let fonts = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fonts")
+        for f in try! FileManager.default.contentsOfDirectory(at: fonts, includingPropertiesForKeys: nil) where f.pathExtension == "ttf" { CTFontManagerRegisterFontsForURL(f as CFURL, .process, nil) }
+        for n in ["Exo2-Bold", "Exo2-SemiBold", "Ubuntu-Regular", "Ubuntu-Medium", "Ubuntu-Bold"] where NSFont(name: n, size: 12) == nil { print("НЕМА ШРИФТУ", n) }
         let store = Store.shared
         store.pasteboard = NSPasteboard(name: .init("cheky-test")) // не чіпати буфер користувача
         let host = NSHostingView(rootView: Root().environmentObject(store))
