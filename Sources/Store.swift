@@ -56,6 +56,7 @@ final class Store: ObservableObject {
         learned = learner.summary
         if let p = UserDefaults.standard.string(forKey: "folder"), FileManager.default.fileExists(atPath: p) { folder = URL(fileURLWithPath: p) }
         loadShared()
+        Share.shared.watch()
         // Перший запуск: macOS готує модель розпізнавання близько хвилини, тож починаємо одразу.
         queue.async {
             if let c = CGContext(data: nil, width: 900, height: 900, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -66,7 +67,6 @@ final class Store: ObservableObject {
 
     private func loadShared() {
         Share.load(into: { self.learner }) { self.objectWillChange.send() }
-        Task { await Share.shared.flush() }
     }
 
     var learnedSize: String { ByteCountFormatter.string(fromByteCount: Int64(learner.bytes), countStyle: .file) }
@@ -81,7 +81,20 @@ final class Store: ObservableObject {
 
     // MARK: Додавання
 
+    /// Перед першими фото питаємо про спільну базу; самі фото чекають на відповідь.
+    @Published var asking = false
+    private var afterAnswer: [() -> Void] = []
+    private func ask(then go: @escaping () -> Void) { afterAnswer.append(go); asking = true }
+    func answered() {
+        Share.shared.asked = true
+        let go = afterAnswer
+        afterAnswer = []
+        go.forEach { $0() }
+    }
+
     func openPanel() {
+        guard !asking else { return }
+        guard Share.shared.asked else { return ask { self.openPanel() } }
         let p = NSOpenPanel()
         p.allowedContentTypes = [.image, .pdf]
         p.allowsMultipleSelection = true
@@ -91,6 +104,7 @@ final class Store: ObservableObject {
     }
 
     func add(_ urls: [URL]) {
+        guard Share.shared.asked, !asking else { return ask { self.add(urls) } }
         var files: [URL] = []
         for u in urls {
             if (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {

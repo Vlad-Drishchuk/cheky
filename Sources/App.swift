@@ -164,6 +164,7 @@ struct Root: View {
             }
         }
         .onDrop(of: [.fileURL, .image, .pdf], isTargeted: $hovering) { drop($0) }
+        .sheet(isPresented: $store.asking, onDismiss: { store.answered() }) { AskShare { store.asking = false } }
     }
 
     private func drop(_ providers: [NSItemProvider]) -> Bool {
@@ -486,6 +487,7 @@ struct Memory: View {
                  ? " Далі вчиться на твоїх чеках." : " Від тебе вивчив чеків: \(l.receipts), магазинів: \(l.shops), обрізок: \(l.crops)."))
                 .font(.system(size: 12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
             ShareToggle().font(.system(size: 12, weight: .medium)).padding(.top, 8)
+            ShareWaiting()
             Button("Що саме надсилається") { explain = true }.buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.carbon)
                 .popover(isPresented: $explain) { ShareInfo() }
         }
@@ -498,6 +500,35 @@ struct ShareToggle: View {
     var body: some View { Toggle("Допомагати вчити загальну базу", isOn: $share.isOn) }
 }
 
+/// Скільки назв ще лежить на цьому Mac.
+struct ShareWaiting: View {
+    @ObservedObject var share = Share.shared
+    var body: some View {
+        if !share.waiting.isEmpty {
+            Text("Чекає на відправку: \(share.waiting.count). Надішлеться, коли буде інтернет.")
+                .font(.system(size: 12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Запитання перед першими фото. Галочка порожня, доки людина сама її не поставить.
+struct AskShare: View {
+    var done: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Допоможете вчити\nзагальну базу?").font(.wide(22, .bold)).fixedSize().padding([.horizontal, .top], 18)
+            ShareInfo()
+            VStack(alignment: .leading, spacing: 12) {
+                ShareToggle().font(.system(size: 14, weight: .semibold))
+                Text("Без інтернету назви чекають на цьому Mac і надсилаються пізніше. Галочку можна змінити будь-коли в меню «Чеки».")
+                    .font(.system(size: 12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
+                Button("Продовжити", action: done).buttonStyle(Solid()).keyboardShortcut(.defaultAction)
+            }.padding([.horizontal, .bottom], 18)
+        }
+        .frame(width: 356).background(Color.desk).foregroundStyle(Color.ink).tint(.carbon).interactiveDismissDisabled()
+    }
+}
+
 struct ShareInfo: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -508,7 +539,7 @@ struct ShareInfo: View {
             Text("Ніколи не надсилаються фото, PDF, суми, дати, призначення, картки, банківські квитанції, імена та ФОП.")
             Text("Перевірені назви отримують усі користувачі програми.").foregroundStyle(Color.soft)
         }
-        .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true).padding(18).frame(width: 320)
+        .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true).padding(18).frame(minWidth: 320, idealWidth: 320, maxWidth: 356)
     }
 }
 

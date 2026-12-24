@@ -255,9 +255,12 @@ let sharing = Share(defaults: box); var bodies: [String] = [], answer = 503
 sharing.post = { r in bodies.append(String(decoding: r.httpBody!, as: UTF8.self)); return answer }
 sharing.offer(keys: ["42435174"], name: "TOV \"Avantazh-7\"")
 check("share: off by default, nothing queued", "\(sharing.isOn) \(sharing.waiting.count) \(bodies.count)", "false 0 0")
+check("share: not asked yet", "\(sharing.asked)", "false")
 sharing.isOn = true
+check("share: asked once", "\(sharing.asked) \(Share(defaults: box).asked)", "true true")
 sharing.offer(keys: ["42435174"], name: "TOV \"Avantazh-7\"")
 await sharing.flush(); check("share: kept while offline", "\(sharing.waiting.count)", "1")
+check("share: kept after restart", "\(Share(defaults: box).waiting.map(\.code))", "[\"42435174\"]")
 answer = 200; await sharing.flush(); check("share: sent", "\(sharing.waiting.count) \(bodies.last!.contains("42435174"))", "0 true")
 box.removePersistentDomain(forName: "cheky-share-test")
 

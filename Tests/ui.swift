@@ -24,7 +24,21 @@ import SwiftUI
         func settle() async { repeat { try? await Task.sleep(for: .milliseconds(200)) } while store.pending > 0 || store.warmingUp }
         await shot("a-empty", dark: true)
         store.folder = pdfs
-        store.add(Array(files))
+        // Перші фото чекають, доки людина відповість про спільну базу.
+        for k in ["share", "shareAsked", "shareWaiting"] { UserDefaults.standard.removeObject(forKey: k) }
+        store.add(Array(files.prefix(2))); store.add(Array(files.dropFirst(2)))
+        print("до відповіді: питає", store.asking, "чеків", store.items.count)
+        for (n, dark) in [("g-ask", false), ("g-ask-dark", true)] {
+            let v = NSHostingView(rootView: AskShare {}); v.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let w = NSWindow(contentRect: .init(origin: .zero, size: v.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false; w.appearance = v.appearance; w.contentView = v
+            try? await Task.sleep(for: .milliseconds(500))
+            let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try! rep.representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent(n + ".png"))
+        }
+        store.asking = false; store.answered()
+        print("після відповіді: питає", store.asking, "чеків", store.items.count, "з", files.count, "| галочка", Share.shared.isOn)
         await settle()
         for i in store.items { print(i.url.lastPathComponent, "|", i.supplier, "|", i.dateText, i.checkDate ? "?" : "", "|", i.amount, i.checkAmount ? "?" : "") }
         store.selection = store.items[4].id
@@ -57,7 +71,7 @@ import SwiftUI
         print("після виправлення збереженого:", store.items[6].savedURL!.lastPathComponent, "файлів", n, "→", try! FileManager.default.contentsOfDirectory(atPath: pdfs.path).count)
         store.add([files[0]]); await settle()
         print("вивчена назва:", store.items.last!.supplier, "|", store.items.last!.purpose)
-        UserDefaults.standard.removeObject(forKey: "folder")
+        for k in ["folder", "share", "shareAsked", "shareWaiting"] { UserDefaults.standard.removeObject(forKey: k) }
         exit(0)
     }
 }

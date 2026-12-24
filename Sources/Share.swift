@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 
 /// Спільне навчання. Вимкнене, доки людина сама не поставить галочку.
 /// Надсилається лише код ЄДРПОУ компанії та її назва; ФОП, імена, суми, дати, банківські квитанції і самі чеки — ніколи.
@@ -17,12 +18,17 @@ final class Share: ObservableObject {
     init(defaults: UserDefaults) { self.defaults = defaults; isOn = defaults.bool(forKey: "share") }
 
     @Published var isOn: Bool {
-        didSet { defaults.set(isOn, forKey: "share"); if !isOn { waiting = [] } }
+        didSet { defaults.set(isOn, forKey: "share"); asked = true; if !isOn { waiting = [] } }
     }
-    /// Ще не надіслане: без інтернету чекає до наступного запуску.
+    /// Чи людина вже відповіла про спільну базу. Питаємо один раз, перед першими фото.
+    var asked: Bool {
+        get { isOn || defaults.bool(forKey: "shareAsked") }
+        set { defaults.set(newValue, forKey: "shareAsked") }
+    }
+    /// Ще не надіслане. Лежить на диску, тож переживає і відсутність інтернету, і закриття програми.
     private(set) var waiting: [Entry] {
         get { defaults.data(forKey: "shareWaiting").flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? [] }
-        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "shareWaiting") }
+        set { objectWillChange.send(); defaults.set(try? JSONEncoder().encode(newValue), forKey: "shareWaiting") }
     }
 
     // MARK: Що можна надсилати
@@ -86,6 +92,17 @@ final class Share: ObservableObject {
             "updateTransforms": [["fieldPath": "at", "setToServerValue": "REQUEST_TIME"]],
         ] as [String: Any]]])
         return r
+    }
+
+    private var monitor: NWPathMonitor?, timer: Timer?
+    /// Надсилає відкладене, щойно з'явиться інтернет, і ще раз кожні 5 хвилин, якщо мережа є, а сервер не відповів.
+    @MainActor func watch() {
+        guard monitor == nil else { return }
+        let m = NWPathMonitor()
+        m.pathUpdateHandler = { p in if p.status == .satisfied { Task { await self.flush() } } }
+        m.start(queue: .main)
+        monitor = m
+        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in Task { await self.flush() } }
     }
 
     @MainActor func flush() async {
