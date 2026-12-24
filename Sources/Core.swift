@@ -92,6 +92,7 @@ struct Reading {
     var amount = "" // «3869.57»
     var amountIsUncertain = false
     var purpose = ""
+    var stamp: String? // каса й номер чека з QR
     var kind = "" // здогад за товарами, до виправлень
     var verdict: Verdict?
 }
@@ -139,22 +140,22 @@ enum ReceiptError: LocalizedError {
 
 enum Imaging {
     private static let gate = NSLock()
-    private static var awake = false
+    private static var awake = Set<String>() // рамки, написи й коди macOS готує окремо
 
     /// Після встановлення чи оновлення macOS готує розпізнавання до кількох хвилин і весь цей час відмовляє.
     /// Чекаємо, бо інакше чек виглядав би порожнім. Далі — лише кілька коротких повторів.
     static func look(at image: CGImage, _ requests: [VNRequest]) throws {
-        let start = Date()
+        let start = Date(), kinds = requests.map { String(describing: type(of: $0)) }
         var tries = 0
         while true {
             do {
                 try VNImageRequestHandler(cgImage: image).perform(requests)
-                gate.withLock { awake = true }
+                gate.withLock { awake.formUnion(kinds) }
                 return
             } catch {
                 tries += 1
-                let ready = gate.withLock { awake }
-                if ready ? tries >= 5 : Date().timeIntervalSince(start) > 300 { throw error }
+                let ready = gate.withLock { awake.isSuperset(of: kinds) }
+                if ready ? tries >= 5 : Date().timeIntervalSince(start) > 600 { throw error }
                 Thread.sleep(forTimeInterval: 1.5)
             }
         }
@@ -166,7 +167,7 @@ enum Imaging {
         url.pathExtension.lowercased() == "pdf" ? (PDFDocument(url: url)?.pageCount ?? 0) : nil
     }
 
-    static func load(_ url: URL, page: Int? = nil, maxPixel: Int = 4200) throws -> CGImage {
+    static func load(_ url: URL, page: Int? = nil, maxPixel: Int = 6000) throws -> CGImage {
         if let page {
             guard let doc = PDFDocument(url: url), let p = doc.page(at: page) else { throw ReceiptError.unreadable }
             let b = p.bounds(for: .cropBox), turned = p.rotation % 180 != 0
@@ -199,7 +200,60 @@ enum Imaging {
         let work = CIImage(cgImage: image).transformed(by: .init(scaleX: scale, y: scale))
         let extent = work.extent.integral
         guard let small = ci.createCGImage(work, from: extent) else { return [Found(quad: .full, candidates: [])] }
-        return detect(small, learner: learner, depth: 0)
+        let found = detect(small, learner: learner, depth: 0)
+        // Чек займає малу частину кадру: наближаємось і шукаємо ще раз, бо здалеку рамка схоплює лише шматок.
+        let p = found.flatMap(\.quad.points), x = p.map(\.x), y = p.map(\.y)
+        let box = CGRect(x: x.min()!, y: y.min()!, width: x.max()! - x.min()!, height: y.max()! - y.min()!)
+        let near = box.insetBy(dx: -0.12 * max(box.width, 0.25), dy: -0.12 * max(box.height, 0.25)).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard max(near.width, near.height) < 0.8 else { return found }
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let part = CGRect(x: near.minX * w, y: (1 - near.maxY) * h, width: near.width * w, height: near.height * h).integral
+        guard let cut = image.cropping(to: part) else { return found }
+        let k = min(1, 1600 / CGFloat(max(cut.width, cut.height))), close = CIImage(cgImage: cut).transformed(by: .init(scaleX: k, y: k))
+        guard let closer = ci.createCGImage(close, from: close.extent.integral) else { return found }
+        let again = detect(closer, learner: learner, depth: 0)
+        if again.contains(where: { $0.quad.area > 0.97 }) { return found }
+        func back(_ q: Quad) -> Quad { var q = q; q.points = q.points.map { CGPoint(x: near.minX + $0.x * near.width, y: near.minY + $0.y * near.height) }; return q }
+        return again.map { f in
+            // Кілька чеків поруч: здалеку низ чека інколи видно краще.
+            if again.count > 1, again.count == found.count, let wide = found.first(where: { $0.quad.contains(back(f.quad).center) }), wide.quad.area > back(f.quad).area,
+               !again.contains(where: { $0.quad != f.quad && overlap(back($0.quad), wide.quad) }) { return wide }
+            return Found(quad: back(f.quad), candidates: f.candidates.map { Candidate(quad: back($0.quad), features: $0.features) }, whole: f.whole)
+        }
+    }
+
+    /// Рамка навколо написів, нахилена так само, як вони.
+    private static func hull(_ text: [VNRecognizedTextObservation], pad: CGFloat, width w: CGFloat, height h: CGFloat) -> Quad {
+        var turns: [(a: CGFloat, n: CGFloat)] = text.map { o in
+            let x = (o.topRight.x - o.topLeft.x) * w, y = (o.topRight.y - o.topLeft.y) * h
+            var a = atan2(y, x) // напрям рядка, зведений до ±45°
+            while a > .pi / 4 { a -= .pi / 2 }
+            while a <= -.pi / 4 { a += .pi / 2 }
+            return (a, hypot(x, y))
+        }
+        turns.sort { $0.a < $1.a }
+        let half = turns.reduce(0) { $0 + $1.n } / 2
+        var sum: CGFloat = 0, angle: CGFloat = 0
+        for t in turns { sum += t.n; if sum >= half { angle = t.a; break } }
+        if abs(angle) < .pi / 60 { angle = 0 }
+        let u = CGVector(dx: cos(angle), dy: sin(angle)), v = CGVector(dx: -u.dy, dy: u.dx), m = pad * max(w, h)
+        let p = text.flatMap { [$0.topLeft, $0.topRight, $0.bottomRight, $0.bottomLeft] }.map { CGPoint(x: $0.x * w, y: $0.y * h) }
+        let a = p.map { $0.x * u.dx + $0.y * u.dy }, b = p.map { $0.x * v.dx + $0.y * v.dy }
+        let (a0, a1, b0, b1) = (a.min()! - m, a.max()! + m, b.min()! - m, b.max()! + m)
+        func at(_ a: CGFloat, _ b: CGFloat) -> CGPoint { CGPoint(x: min(1, max(0, (a * u.dx + b * v.dx) / w)), y: min(1, max(0, (a * u.dy + b * v.dy) / h))) }
+        return Quad(tl: at(a0, b1), tr: at(a1, b1), br: at(a1, b0), bl: at(a0, b0))
+    }
+    /// Чи перекриваються рамки: тоді це шматки одного чека.
+    private static func overlap(_ a: Quad, _ b: Quad) -> Bool {
+        let (small, big) = a.area < b.area ? (a, b) : (b, a), p = small.points
+        var inside = 0
+        for i in 0..<10 { for j in 0..<10 {
+            let s = (CGFloat(i) + 0.5) / 10, t = (CGFloat(j) + 0.5) / 10
+            let x = (1 - t) * ((1 - s) * p[0].x + s * p[1].x) + t * ((1 - s) * p[3].x + s * p[2].x)
+            let y = (1 - t) * ((1 - s) * p[0].y + s * p[1].y) + t * ((1 - s) * p[3].y + s * p[2].y)
+            if big.contains(CGPoint(x: x, y: y)) { inside += 1 }
+        } }
+        return inside >= 15
     }
 
     private static func detect(_ small: CGImage, learner: Learner, depth: Int) -> [Found] {
@@ -215,9 +269,12 @@ enum Imaging {
         rectReq.minimumSize = 0.1
         rectReq.minimumConfidence = 0.5
         rectReq.quadratureTolerance = 25
-        try? Imaging.look(at: small, [textReq, rectReq])
+        let codeReq = VNDetectBarcodesRequest()
+        codeReq.symbologies = [.qr]
+        try? Imaging.look(at: small, [textReq, rectReq, codeReq])
+        let codes = (codeReq.results ?? []).map(\.boundingBox)
         // Два чеки поруч: кожен шукаємо окремо, зафарбувавши сусіда.
-        if depth < 3, let halves = divide(textReq.results ?? [], width: extent.width, height: extent.height) {
+        if depth < 3, let halves = divide(textReq.results ?? [], codes: codes, width: extent.width, height: extent.height) {
             return halves.flatMap { half -> [Found] in
                 let found = detect(cover(half.cover, in: small), learner: learner, depth: depth + 1).map { f -> Found in
                     // Рамка залізла на сусідній чек: беремо межі свого тексту.
@@ -231,8 +288,9 @@ enum Imaging {
                 return [Found(quad: Quad(rect: CGRect(x: x.min()!, y: y.min()!, width: x.max()! - x.min()!, height: y.max()! - y.min()!)), candidates: [], whole: true)]
             }
         }
-        let text = (textReq.results ?? []).map(\.boundingBox)
-        func lines(_ q: Quad) -> Int { text.filter { q.contains(CGPoint(x: $0.midX, y: $0.midY)) }.count }
+        let text = textReq.results ?? []
+        func inside(_ q: Quad, _ o: VNRecognizedTextObservation) -> Bool { q.contains(CGPoint(x: o.boundingBox.midX, y: o.boundingBox.midY)) }
+        func lines(_ q: Quad) -> Int { text.filter { inside(q, $0) }.count }
 
         var raw: [(q: Quad, kind: Int, conf: Double)] = (rectReq.results ?? []).map {
             (Quad(tl: $0.topLeft, tr: $0.topRight, br: $0.bottomRight, bl: $0.bottomLeft), 1, Double($0.confidence))
@@ -250,7 +308,14 @@ enum Imaging {
             raw.append((q, 0, Double(r.confidence)))
             work = paint(over: q, in: work, extent: extent)
         }
-        raw = raw.filter { $0.q.area > 0.01 && lines($0.q) >= 3 }
+        // Папір не буває вдвічі ширшим з одного краю: така рамка схопила тінь чи стіл.
+        func even(_ q: Quad) -> Bool {
+            let p = q.points, d = (0..<4).map { hypot((p[$0].x - p[($0 + 1) % 4].x) * extent.width, (p[$0].y - p[($0 + 1) % 4].y) * extent.height) }
+            return max(d[0], d[2]) < min(d[0], d[2]) * 1.7 && max(d[1], d[3]) < min(d[1], d[3]) * 1.7
+        }
+        // Написів здалеку не видно зовсім: довіряємо впевненій рамці паперу.
+        if text.count < 3, let paper = raw.first(where: { $0.kind == 0 && $0.conf > 0.9 && $0.q.area < 0.7 }), even(paper.q) { return [Found(quad: paper.q, candidates: [])] }
+        raw = raw.filter { r in even(r.q) && r.q.area > 0.01 && (lines(r.q) >= 3 || codes.contains { r.q.contains(CGPoint(x: $0.midX, y: $0.midY)) }) }
 
         // Рамки, що накладаються, — це варіанти одного чека.
         raw.sort { $0.q.area > $1.q.area }
@@ -262,16 +327,15 @@ enum Imaging {
         }
 
         // Текст, що лишився поза рамками, — або ще один чек, або знак, що рамка схопила лише шматок.
-        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
-        func loose(_ boxes: [CGRect]) -> Found {
-            let r = boxes.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -0.04, dy: -0.03).intersection(unit)
-            return Found(quad: r.width * r.height > 0.6 ? .full : Quad(rect: r), candidates: [])
+        func loose(_ t: [VNRecognizedTextObservation]) -> Found {
+            let q = hull(t, pad: 0.03, width: extent.width, height: extent.height)
+            return Found(quad: q.area > 0.6 ? .full : q, candidates: [])
         }
-        let left = text.filter { b in !groups.contains { $0.contains { $0.q.contains(CGPoint(x: b.midX, y: b.midY)) } } }
+        let left = text.filter { b in !groups.contains { $0.contains { inside($0.q, b) } } }
         var extra: [Found] = []
         if left.count >= max(4, text.count / 4) {
-            let hull = Quad(rect: left.reduce(CGRect.null) { $0.union($1) })
-            if groups.contains(where: { hull.contains($0[0].q.center) }) { return [loose(text)] }
+            let rest = hull(left, pad: 0, width: extent.width, height: extent.height)
+            if groups.contains(where: { rest.contains($0[0].q.center) || overlap(rest, $0[0].q) }) { return [loose(text)] }
             extra = [loose(left)]
         }
         if groups.isEmpty { return extra.isEmpty ? [Found(quad: .full, candidates: [])] : extra }
@@ -279,11 +343,8 @@ enum Imaging {
         return (extra + groups.map { g -> Found in
             var g = g
             let area = g[0].q.area
-            let hull = text.filter { g[0].q.contains(CGPoint(x: $0.midX, y: $0.midY)) }.reduce(CGRect.null) { $0.union($1) }
-            if !hull.isNull {
-                let r = hull.insetBy(dx: -0.02, dy: -0.02).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-                g.append((Quad(rect: r), 2, 0.5))
-            }
+            let own = text.filter { inside(g[0].q, $0) }
+            if !own.isEmpty { g.append((hull(own, pad: 0.02, width: extent.width, height: extent.height), 2, 0.5)) }
             let most = Double(max(1, g.map { lines($0.q) }.max()!))
             let c = g.map { x in
                 Candidate(quad: x.q, features: [x.kind == 0 ? 1 : 0, x.kind == 1 ? 1 : 0, x.kind == 2 ? 1 : 0,
@@ -294,7 +355,7 @@ enum Imaging {
     }
 
     /// Шукає чисту смугу між двома чеками. Повертає дві ділянки (многокутники), які треба зафарбувати, щоб лишився один чек.
-    private static func divide(_ found: [VNRecognizedTextObservation], width w: CGFloat, height h: CGFloat) -> [(cover: [CGPoint], text: CGRect)]? {
+    private static func divide(_ found: [VNRecognizedTextObservation], codes: [CGRect], width w: CGFloat, height h: CGFloat) -> [(cover: [CGPoint], text: CGRect)]? {
         struct Line { var text: String; var corners: [CGPoint] }
         let lines = found.compactMap { o in o.topCandidates(1).first.map { c in
             Line(text: c.string, corners: [o.topLeft, o.topRight, o.bottomRight, o.bottomLeft].map { CGPoint(x: $0.x * w, y: $0.y * h) }) } }
@@ -331,12 +392,15 @@ enum Imaging {
             let a = CGPoint(x: c.x + along.dx * far, y: c.y + along.dy * far), b = CGPoint(x: c.x - along.dx * far, y: c.y - along.dy * far)
             return [a, b, CGPoint(x: b.x + best.n.dx * far * sign, y: b.y + best.n.dy * far * sign), CGPoint(x: a.x + best.n.dx * far * sign, y: a.y + best.n.dy * far * sign)]
         }
-        func frame(_ l: [Line]) -> CGRect {
+        // Низ чека — це QR і ФН під ним, а здалеку той напис не видно.
+        func side(_ c: CGRect) -> Bool { c.midX * w * best.n.dx + c.midY * h * best.n.dy < best.at }
+        func frame(_ l: [Line], _ low: Bool) -> CGRect {
             let p = l.flatMap(\.corners), x = p.map(\.x), y = p.map(\.y), m = min(best.gap / 2, line)
             return CGRect(x: (x.min()! - m) / w, y: (y.min()! - line * 1.5) / h, width: (x.max()! - x.min()! + m * 2) / w, height: (y.max()! - y.min()! + line * 3) / h)
+                .union(codes.filter { side($0) == low }.map { $0.insetBy(dx: -$0.width * 0.2, dy: -$0.height * 0.7) }.reduce(CGRect.null) { $0.union($1) })
                 .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
         }
-        return [(half(1), frame(best.low)), (half(-1), frame(best.high))]
+        return [(half(1), frame(best.low, true)), (half(-1), frame(best.high, false))]
     }
     /// Чи схоже це на окремий чек, а не на колонку цін чи напис на упаковці.
     private static func receiptLike(_ t: [String]) -> Bool {
@@ -413,11 +477,12 @@ enum Imaging {
 
     static func scan(_ image: CGImage, quad: Quad, turns: Int? = nil, learner: Learner) throws -> Scan {
         let cropped = crop(image, to: quad)
-        var t = turns ?? 0
+        // Довга стрічка набоку: спершу ставимо її сторч, бо дрібний друк читається лише частинами.
+        var t = turns ?? (cropped.width > cropped.height * 5 / 2 ? 1 : 0)
         var upright = rotate(cropped, turns: t)
         var text = try OCR.read(upright)
         if turns == nil, text.turnsNeeded != 0 {
-            t = text.turnsNeeded
+            t = (t + text.turnsNeeded) % 4
             upright = rotate(cropped, turns: t)
             text = try OCR.read(upright)
         }
@@ -450,7 +515,12 @@ enum Imaging {
         let img = try load(url, page: page)
         let found = page != nil ? (printed(img).map { [Found(quad: $0, candidates: [])] } ?? findReceipts(img, learner: learner))
                                 : findReceipts(img, learner: learner)
-        return try found.map { Part(url: url, page: page, quad: $0.quad, candidates: $0.candidates, scan: try scan(img, quad: $0.quad, learner: learner)) }
+        let parts = try found.map { Part(url: url, page: page, quad: $0.quad, candidates: $0.candidates, scan: try scan(img, quad: $0.quad, learner: learner)) }
+        // Поруч із чеком інколи лежить клаптик без написів, а сам QR — це ще не окремий чек.
+        func written(_ p: Part) -> Bool { p.scan!.rows.joined().filter(\.isLetter).count >= 12 }
+        let read = Set(parts.filter(written).flatMap { $0.scan!.codes })
+        let real = parts.filter { written($0) || !Set($0.scan!.codes).isSubset(of: read) }
+        return real.isEmpty ? Array(parts.prefix(1)) : real
     }
 
     /// Чи ця сторінка — продовження попереднього чека, а не новий чек.
@@ -528,9 +598,17 @@ enum Imaging {
 }
 
 enum OCR {
-    struct Output { var rows: [String]; var words: [Word]; var turnsNeeded: Int }
+    struct Output { var rows: [String]; var words: [Word]; var turnsNeeded: Int; var clear = 0.0, sure = 1.0 }
 
+    /// Темне чи бліде фото читаємо ще раз із вирівняним світлом і беремо те, що вийшло чіткіше.
     static func read(_ image: CGImage) throws -> Output {
+        let first = try pass(image)
+        guard first.sure < 0.62, let even = Imaging.ci.createCGImage(flat(CIImage(cgImage: image), radius: Double(min(image.width, image.height)) / 25), from: CGRect(x: 0, y: 0, width: image.width, height: image.height)) else { return first }
+        let second = try pass(even)
+        return second.clear > first.clear * 1.05 ? second : first
+    }
+
+    private static func pass(_ image: CGImage) throws -> Output {
         // Дрібний друк читається краще, якщо зображення збільшити.
         var input = image
         let short = CGFloat(min(image.width, image.height))
@@ -543,7 +621,7 @@ enum OCR {
         // Довгий чек читаємо частинами: на цілому дрібний друк губиться.
         let w = CGFloat(input.width), h = CGFloat(input.height)
         var parts: [Word] = []
-        var votes = [0, 0, 0, 0]
+        var votes = [0, 0, 0, 0], clear = 0.0, all = 0.0
         let step = w * 1.9, count = h > w * 2.6 ? Int((h / step).rounded(.up)) : 1, part = h / CGFloat(count), lap = count > 1 ? w * 0.22 : 0
         for i in 0..<count {
             let from = max(0, CGFloat(i) * part - lap), to = min(h, CGFloat(i + 1) * part + lap)
@@ -560,6 +638,7 @@ enum OCR {
                 // Рядок із місця, де частини перекриваються, беремо лише раз.
                 let depth = (1 - b.midY) * h
                 if count > 1, depth < CGFloat(i) * part || depth >= CGFloat(i + 1) * part { continue }
+                clear += Double(c.confidence) * Double(c.string.count); all += Double(c.string.count)
                 let run = o.topRight.x - o.topLeft.x, rise = (o.topRight.y - o.topLeft.y) * k
                 parts.append(Word(text: c.string, box: b, slope: run > 0.05 ? rise / run : 0, height: max(0.0001, abs(o.topLeft.y - o.bottomLeft.y) * k)))
                 // Куди «біжить» текст — туди й повернуте фото.
@@ -586,14 +665,36 @@ enum OCR {
             } else { rows.append([p.w]); at = p.y }
         }
         return Output(rows: rows.map { $0.sorted { $0.box.minX < $1.box.minX }.map(\.text).joined(separator: " ") },
-                      words: parts, turnsNeeded: votes.indices.max { votes[$0] < votes[$1] }!)
+                      words: parts, turnsNeeded: votes.indices.max { votes[$0] < votes[$1] }!, clear: clear, sure: clear / max(1, all))
     }
 
     static func codes(_ image: CGImage) -> [String] {
-        let req = VNDetectBarcodesRequest()
-        req.symbologies = [.qr]
-        try? Imaging.look(at: image, [req])
-        return (req.results ?? []).compactMap(\.payloadStringValue)
+        func read(_ i: CGImage) -> [String] {
+            let req = VNDetectBarcodesRequest()
+            req.symbologies = [.qr]
+            try? Imaging.look(at: i, [req])
+            return (req.results ?? []).compactMap(\.payloadStringValue)
+        }
+        var out = read(image)
+        // Дрібний, блідий чи зім'ятий код: зменшуємо, згладжуємо і відділяємо чорне від білого за сусідніми точками.
+        let base = CIImage(cgImage: image)
+        for (width, blur, split) in [(700.0, 0.0, true), (700, 0.7, true), (1200, 1.2, false), (900, 0.7, true), (500, 0, true)] {
+            if out.contains(where: { $0.contains("fn=") || $0.contains("tax.gov.ua") }) { break }
+            let k = width / Double(image.width)
+            if k > 1.6 { continue }
+            var i = base.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: k])
+            let e = i.extent.integral
+            if blur > 0 { i = i.clampedToExtent().applyingGaussianBlur(sigma: blur).cropped(to: e) }
+            if split { i = flat(i, radius: width / 30).applyingFilter("CIColorThreshold", parameters: ["inputThreshold": 0.85]) }
+            if let c = Imaging.ci.createCGImage(i, from: e) { out += read(c).filter { !out.contains($0) } }
+        }
+        return out
+    }
+
+    /// Прибирає тіні й тьмяне світло: кожну точку ділимо на середню яскравість довкола неї.
+    private static func flat(_ i: CIImage, radius: Double) -> CIImage {
+        let gray = i.applyingFilter("CIPhotoEffectMono"), e = i.extent.integral
+        return gray.clampedToExtent().applyingGaussianBlur(sigma: radius).cropped(to: e).applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: gray]).cropped(to: e)
     }
 }
 
@@ -602,9 +703,10 @@ enum Parser {
         var r = Reading()
         r.keys = keys(rows, qr: qr)
         r.header = payment(rows) == nil ? Array(rows.prefix(6)) : [] // у банку шапка всім однакова
-        let known = learner.recall(keys: r.keys, header: r.header)
+        let known = learner.recall(keys: r.keys, header: r.header) ?? (payment(rows) == nil ? learner.recall(near: blurred(rows)) : nil)
         let isPayment = payment(rows) != nil
-        r.candidates = suppliers(rows).map { Latin.name($0, isPayment: isPayment) }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+        let named = qr.contains { $0.contains("novapay.ua") } ? ["ТОВ \"Нова пошта\""] : suppliers(rows) // чек NovaPay — це оплата Новій пошті
+        r.candidates = named.map { Latin.name($0, isPayment: isPayment) }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
         if let known {
             let name = Latin.name(known.name, isPayment: isPayment)
             r.candidates.removeAll { $0 == name }
@@ -615,6 +717,7 @@ enum Parser {
         r.kind = Purpose.guess(rows)
         r.purpose = learner.purpose(kind: r.kind, keys: r.keys, shop: known)
         r.verdict = verdict(rows, qr: qr)
+        r.stamp = stamp(qr)
         if let t = total(rows, qr: qr) { r.amount = t.amount; r.amountIsUncertain = t.uncertain }
         r.dateHits = dates(rows, qr: qr, dayFirst: known?.dayFirst, now: now)
         if !r.dateHits.isEmpty {
@@ -623,6 +726,15 @@ enum Parser {
             r.dateIsUncertain = hit.uncertain || hit.features[3] > 0
         }
         return r
+    }
+
+    /// Каса й номер чека з податкового QR: у різних чеків вони різні завжди.
+    static func stamp(_ codes: [String]) -> String? {
+        for q in codes {
+            func part(_ k: String) -> String? { groups("[?&]\(k)=([^&\\s]+)", q).first?[1] }
+            if let fn = part("fn"), let id = part("id") { return fn + "/" + id }
+        }
+        return nil
     }
 
     // MARK: Чи годиться для звіту
@@ -739,13 +851,19 @@ enum Parser {
             if votes[n] == nil { order.append(n) }
             votes[n, default: 0] += w
         }
-        guard let top = votes.values.max() else { return nil }
+        let all = rows.flatMap(numbers), often = Dictionary(all.map { ($0, 1) }, uniquingKeysWith: +)
+        guard let top = votes.values.max() else {
+            // Слово «СУМА» не прочиталося: беремо найбільше число з «грн», яке надруковане хоч двічі.
+            let paid = rows.filter { $0.range(of: #"\d\s*(грн|uah|₴)\W*$"#, options: [.regularExpression, .caseInsensitive]) != nil }.flatMap(numbers).filter { often[$0]! > 1 }.max()
+            return paid.map { (String(format: "%d.%02d", $0 / 100, $0 % 100), true) }
+        }
         var best = order.filter { votes[$0] == top }.last!
         // ПДВ друкують поруч із сумою. Якщо на чеку є число рівно в шість разів більше, то це й є сума, а знайдене — податок 20%.
         if rows.contains(where: { $0.range(of: "[пn][дd][вb]|лдв", options: [.regularExpression, .caseInsensitive]) != nil }) {
-            let near = rows.flatMap(numbers).filter { abs($0 - best * 6) <= 3 }
+            let near = all.filter { abs($0 - best * 6) <= 3 }
             if let whole = near.first { best = whole; return (String(format: "%d.%02d", best / 100, best % 100), near.count < 2) }
         }
+        if let whole = often.first(where: { abs($0.key - best * 6) <= 3 && $0.value > 1 })?.key { return (String(format: "%d.%02d", whole / 100, whole % 100), true) }
         return (String(format: "%d.%02d", best / 100, best % 100), votes.contains { $0.key != best && $0.value * 2 > top })
     }
 
@@ -814,6 +932,11 @@ enum Parser {
         return (tax + till).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 
+    /// Номери з шапки, у яких папір чи світло могли з'їсти цифру: «ПН 228/3582610 4», «324.355115247».
+    static func blurred(_ rows: [String]) -> [String] {
+        rows.prefix(14).flatMap { groups(#"\d[\d ./]{9,14}\d"#, $0) }.map { $0[0].filter(\.isNumber) }.filter { (11...13).contains($0.count) }
+    }
+
     // MARK: Дата
 
     static let calendar: Calendar = {
@@ -879,6 +1002,11 @@ enum Parser {
                 for g in groups(#"(?<!\d)(\d{2})[\s.,:\-/]{1,2}(\d{2})[\s.,:\-/]{1,2}(20\d{2})\s+(?:час\s*)?\d{2}[:.\-]\d{2}"#, row) {
                     add(Int(g[3])!, Int(g[2])!, Int(g[1])!, false, i, fullYear: true)
                 }
+                // «13 12 26 18-00-34» і «10 12-2026»
+                for g in groups(#"(?<!\d)(\d{2})[\s.](\d{2})[\s.](2\d)\s+\d{2}[:\-]\d{1,2}[:\-]\d{2}(?!\d)|(?<!\d)(\d{2})\s(\d{2})[.\-](20\d{2})(?!\d)"#, row) {
+                    let d = g[1].isEmpty ? Array(g[4...6]) : Array(g[1...3])
+                    add(Int(d[2])!, Int(d[1])!, Int(d[0])!, true, i, fullYear: d[2].count == 4)
+                }
             }
             let low = row.lowercased()
             // «від 16 липня 2026 р.», «"16" липня 2026», «16 липня 20 26 р.»
@@ -934,24 +1062,28 @@ enum Parser {
         var out: [String] = []
         func add(_ s: String) {
             let t = clean(s.replacingOccurrences(of: #"^\s*[ПP][ІIi][БB][:/\s]*"#, with: "", options: .regularExpression))
+            // «ТОВ БУТ 147,00» — це товар або уламок рядка з ціною.
+            if t.range(of: #"\d[.,]\d{2}(?!\d)"#, options: .regularExpression) != nil { return }
             if t.filter(\.isLetter).count >= 3, !out.contains(where: { $0.caseInsensitiveCompare(t) == .orderedSame }) { out.append(t) }
         }
 
         for (i, row) in head.enumerated() {
             let f = folded(row)
             guard f.count == row.count, let r = f.range(of: legal, options: .regularExpression) else { continue }
-            if row.lowercased().contains("банк") { continue } // еквайр, а не продавець
+            if row.range(of: #"банк|авал[ьй]|aval"#, options: [.regularExpression, .caseInsensitive]) != nil { continue } // еквайр, а не продавець
             let start = f.distance(from: f.startIndex, to: r.lowerBound)
             var name = String(row.dropFirst(start))
             var next = i + 1
             // Назва могла перенестися на наступні рядки.
-            while next < min(head.count, i + 4), isUnfinished(name) { name += " " + head[next].replacingOccurrences(of: #"^Постачальник:?\s*"#, with: "", options: .regularExpression); next += 1 }
+            while next < min(head.count, i + 4), isUnfinished(name), !(next == i + 1 && isAddress(head[next])) { name += " " + head[next].replacingOccurrences(of: #"^Постачальник:?\s*"#, with: "", options: .regularExpression); next += 1 }
             add(shorten(name))
         }
         for i in head.indices.dropLast() where i < 14 && head[i].range(of: #"^\W*Продавець\s*:\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil { add(head[i + 1]) }
         for row in head.prefix(4) { for g in groups(#"^\W*магазин\s+['"«“](.{3,40}?)['"»”*]"#, row) { add(g[1]) } }
         for row in head where row.range(of: english, options: [.regularExpression, .caseInsensitive]) != nil { add(row) }
-        for (i, row) in head.prefix(8).enumerated() {
+        // Без юридичної назви дивимось лише на шапку: далі йдуть товари й оплата.
+        let end = head.firstIndex { $0.range(of: #"^\W*(сума|картка|безготівк|готівк|до сплати|чек\b|каса\b|касир)"#, options: [.regularExpression, .caseInsensitive]) != nil } ?? head.count
+        for (i, row) in head.prefix(min(8, end)).enumerated() {
             // Під «Покупець:» стоїть твоє імʼя, а не магазин.
             if i > 0, ["покупець", "платник", "bill to", "billed to"].contains(where: head[i - 1].lowercased().contains) { continue }
             let low = row.lowercased()
@@ -961,6 +1093,7 @@ enum Parser {
         return Array(out.prefix(6))
     }
 
+    private static func isAddress(_ s: String) -> Bool { s.range(of: #"^\W*(АЗ[СК]|магазин|україна|вул|м\.)(?!\p{L})|\p{L}ська обл"#, options: [.regularExpression, .caseInsensitive]) != nil }
     private static func isUnfinished(_ s: String) -> Bool {
         let f = folded(s)
         if f.hasPrefix("ТОВАРИСТВО"), f.range(of: longLLC, options: .regularExpression) == nil { return true }
@@ -991,6 +1124,7 @@ enum Parser {
         s.replacingOccurrences(of: #"\s*#.*$"#, with: "", options: .regularExpression)
             // Після назви в накладній ідуть рахунок і адреса.
             .replacingOccurrences(of: #"(?<=\p{L}{3})["»]?[\s,]+([РрPpПп]\s?/\s?[РрPp](?!\p{L})|UA\d{2}).*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?<=\p{L})\s+(?=["”»]\s*$)"#, with: "", options: .regularExpression) // «АРГОН "»
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: " .,;:*-–—_=|/\\"))
     }

@@ -74,14 +74,30 @@ enum Months {
     }
 }
 
+// MARK: Дублікати
+
+/// Прикмети чека, за якими видно, що його вже додали.
+struct Stub: Equatable {
+    var date: String, supplier: String, amount: String, stamp: String?
+
+    /// Обидва номери відомі — вирішують вони. Інакше мають збігтися дата, сума й постачальник.
+    func same(_ o: Stub) -> Bool {
+        if let a = stamp, let b = o.stamp { return a == b }
+        return !date.isEmpty && !amount.isEmpty && !supplier.isEmpty && date == o.date && amount == o.amount && supplier.lowercased() == o.supplier.lowercased()
+    }
+}
+extension Card { var stub: Stub { Stub(date: date, supplier: supplier, amount: amount, stamp: stamp) } }
+
 // MARK: Дані чека всередині PDF
 
 /// Те, що було у вікні під час збереження, лежить у самому PDF, тож звіт не губить його, навіть якщо файл перенесли.
 struct Card: Codable, Equatable {
     var date: String, supplier: String, purpose: String, amount: String, level: String, title: String, why: String, check: Bool
+    var stamp: String? // каса й номер чека з QR
 
     static func level(_ v: Verdict?) -> String { v.map { $0.level == .good ? "Годиться" : $0.level == .check ? "Перевірити" : "Не годиться" } ?? "Перевірити" }
-    init(date: Date, supplier: String, purpose: String, amount: String, verdict: Verdict?, check: Bool) {
+    init(date: Date, supplier: String, purpose: String, amount: String, verdict: Verdict?, check: Bool, stamp: String? = nil) {
+        self.stamp = stamp
         self.date = Naming.screen.string(from: date); self.supplier = supplier; self.purpose = purpose; self.amount = amount
         level = Self.level(verdict); title = verdict?.title ?? "Текст не прочитався"; why = verdict?.why ?? ""; self.check = check
     }
@@ -104,7 +120,7 @@ struct Card: Codable, Equatable {
 // MARK: Звіт за місяць
 
 enum MonthReport {
-    struct Line { var date: Date?; var supplier = "", purpose = "", amount = "", level = "", why = "", file = "" }
+    struct Line { var date: Date?; var supplier = "", purpose = "", amount = "", level = "", why = "", file = "", stamp: String? }
 
     /// PDF від цієї програми читаємо миттєво, старі — розпізнаванням.
     static func lines(_ files: [URL], month: Months.Month? = nil, learner: Learner, step: (Int) -> Void = { _ in }) -> [Line] {
@@ -113,7 +129,7 @@ enum MonthReport {
             step(i + 1)
             let named = Months.name(f), file = Naming.shown(f)
             func line(_ c: Card, alone: Bool) -> Line {
-                var l = Line(date: Naming.parse(c.date), supplier: c.supplier, purpose: c.purpose, amount: c.amount, level: c.level, why: c.title + ". " + c.why, file: file)
+                var l = Line(date: Naming.parse(c.date), supplier: c.supplier, purpose: c.purpose, amount: c.amount, level: c.level, why: c.title + ". " + c.why, file: file, stamp: c.stamp)
                 // Файл перейменували вручну — вірю назві.
                 if alone, let named {
                     // «… 2» у кінці може бути номером копії.
@@ -136,12 +152,16 @@ enum MonthReport {
             }
             for r in list {
                 let d = r.date ?? named?.date
-                var l = line(Card(date: d ?? Date(), supplier: r.supplier, purpose: r.purpose, amount: r.amount, verdict: r.verdict, check: r.amountIsUncertain), alone: list.count == 1)
+                var l = line(Card(date: d ?? Date(), supplier: r.supplier, purpose: r.purpose, amount: r.amount, verdict: r.verdict, check: r.amountIsUncertain, stamp: r.stamp), alone: list.count == 1)
                 if d == nil { l.date = nil; l.why = "Дату не прочитано. " + l.why }
                 out.append(l)
             }
         }
-        return out.enumerated().sorted { ($0.element.date ?? .distantFuture, $0.offset) < ($1.element.date ?? .distantFuture, $1.offset) }.map(\.element)
+        out = out.enumerated().sorted { ($0.element.date ?? .distantFuture, $0.offset) < ($1.element.date ?? .distantFuture, $1.offset) }.map(\.element)
+        // Той самий чек двічі подвоїв би суму.
+        let stubs = out.map { Stub(date: $0.date.map(Naming.screen.string) ?? "", supplier: $0.supplier, amount: $0.amount, stamp: $0.stamp) }
+        for i in out.indices { if let j = stubs[..<i].firstIndex(where: { $0.same(stubs[i]) }) { out[i].level = "Перевірити"; out[i].why = "Схожий чек уже є: \(out[j].file). " + out[i].why } }
+        return out
     }
 
     static func xlsx(_ lines: [Line], title: String) -> Data {

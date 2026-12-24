@@ -6,6 +6,9 @@ enum Purpose {
     static let common = ["food", "gas", "ticket", "internet", "mobile", "utilities", "delivery", "supplies", "gifts", "equipment", "clothes", "medicine", "repair car", "insurance", "rent",
                          "team meeting", "meeting with donors", "small group", "strategic session", "club", "camp", "tax", "military tax"]
 
+    /// Лише ці слова можуть піти в спільні знання: своє формулювання може містити ім'я чи подію. Той самий список у firestore.rules.
+    static let shareable: Set<String> = ["food", "gas", "adblue", "ticket", "internet", "mobile", "utilities", "delivery", "supplies", "gifts", "equipment", "clothes", "medicine", "repair car", "insurance", "rent"]
+
     /// Одного такого рядка досить: покупка саме про це.
     private static let sure: [(String, String)] = [
         ("adblue", #"AD\s?BLUE|АДБЛЮ"#),

@@ -19,20 +19,25 @@ t, args = sys.argv[1], sys.argv[2:]
 publish, chosen = "--publish" in args, {a for a in args if a.isdigit()}
 base = {}
 if os.path.exists("Shared/base.json"):
-    base = {e["code"]: e["name"] for e in json.loads(base64.b64decode(json.load(open("Shared/base.json"))["payload"]))}
+    base = {e["code"]: e for e in json.loads(base64.b64decode(json.load(open("Shared/base.json"))["payload"]))}
 votes = collections.defaultdict(collections.Counter)
+uses = collections.defaultdict(collections.Counter)
 for p in glob.glob(t + "/page*.json"):
     for d in json.load(open(p)).get("documents", []):
         f = d["fields"]; votes[f["code"]["stringValue"]][f["name"]["stringValue"]] += 1
+        if "purpose" in f: uses[f["code"]["stringValue"]][f["purpose"]["stringValue"]] += 1
 for code, names in sorted(votes.items()):
     (name, n), rest = names.most_common(1)[0], names.most_common()[1:]
     clear = not rest or rest[0][1] < n
-    state = "у базі" if base.get(code) == name else "готова" if n >= 3 and clear else "чекає на перевірку"
-    print(f"{code}  {name}  голосів: {n}  {state}" + "".join(f"\n          інша назва: {a} ({b})" for a, b in rest))
-    if publish and clear and (n >= 3 or code in chosen): base[code] = name
+    p = uses[code].most_common()
+    purpose = p[0][0] if p and (len(p) == 1 or p[1][1] < p[0][1]) else None
+    new = {"code": code, "name": name, **({"purpose": purpose} if purpose else {})}
+    state = "у базі" if base.get(code) == new else "готова" if n >= 3 and clear else "чекає на перевірку"
+    print(f"{code}  {name}  голосів: {n}  призначення: {", ".join(f"{a} ({b})" for a, b in p) or "-"}  {state}" + "".join(f"\n          інша назва: {a} ({b})" for a, b in rest))
+    if publish and clear and (n >= 3 or code in chosen): base[code] = new
 if not votes: print("Записів ще немає")
 print("Компаній у спільній базі:", len(base))
-if publish: open(t + "/payload", "w").write(json.dumps([{"code": c, "name": n} for c, n in sorted(base.items())], ensure_ascii=False))
+if publish: open(t + "/payload", "w").write(json.dumps([e for _, e in sorted(base.items())], ensure_ascii=False))
 PY
 [ -f "$T/payload" ] || exit 0
 swiftc Tools/sign.swift -o "$T/sign"

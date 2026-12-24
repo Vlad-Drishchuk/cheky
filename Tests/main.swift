@@ -267,7 +267,10 @@ let env = try! JSONSerialization.data(withJSONObject: ["payload": body.base64Enc
 check("shared base: signature ok", "\(Share.open(env, publicKey: signer.publicKey.rawRepresentation.base64EncodedString())?.count ?? -1)", "1")
 check("shared base: other key refused", "\(Share.open(env, publicKey: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString())?.count ?? -1)", "-1")
 let both3 = Learner(url: nil, seed: URL(fileURLWithPath: "Sources/seed.json"))
-both3.setShared([("40720198", "TOV \"Shared\"")])
+both3.setShared([.init(code: "40720198", name: "TOV \"Shared\"", purpose: "gifts")])
+check("shared purpose when goods are unreadable", Parser.parse(["ПН 407201926538"], learner: both3, now: now).purpose + "|" + Parser.parse(["ПН 407201926538", "Фарба гуаш"], learner: both3, now: now).purpose, "gifts|supplies")
+check("share: only common purposes", ["gas", "small group Ivan"].map { Share.entry(keys: ["42435174"], name: "TOV \"Avantazh-7\"", purpose: $0)?.purpose ?? "-" }.joined(separator: "|"), "gas|-")
+check("shared base: old file without purposes", "\((try? JSONDecoder().decode([Share.Entry].self, from: Data(#"[{"code":"40720198","name":"A"}]"#.utf8)))?.count ?? -1)", "1")
 check("shared beats built-in", both3.recall(keys: ["407201926538"], header: [])?.name ?? "-", "TOV \"Shared\"")
 both3.learnShop(keys: ["407201926538"], header: [], name: "Mine", dayFirst: nil)
 check("mine beats shared", both3.recall(keys: ["407201926538"], header: [])?.name ?? "-", "Mine")
@@ -280,10 +283,13 @@ check("share: not asked yet", "\(sharing.asked)", "false")
 await sharing.count(); check("count: silent before the answer", "\(bodies.count)", "0")
 sharing.isOn = true; sharing.asked = true
 check("share: asked once", "\(Share(defaults: box).asked)", "true")
-sharing.offer(keys: ["42435174"], name: "TOV \"Avantazh-7\"")
+sharing.offer(keys: ["42435174"], name: "TOV \"Avantazh-7\"", purpose: "gas")
 await sharing.flush(); check("share: kept while offline", "\(sharing.waiting.count)", "1")
 check("share: kept after restart", "\(Share(defaults: box).waiting.map(\.code))", "[\"42435174\"]")
-answer = 200; await sharing.flush(); check("share: sent", "\(sharing.waiting.count) \(bodies.last!.contains("42435174"))", "0 true")
+answer = 200; await sharing.flush(); check("share: sent", "\(sharing.waiting.count) \(bodies.last!.contains("42435174") && bodies.last!.contains("\"gas\""))", "0 true")
+sharing.offer(keys: ["42435174"], name: "TOV \"Avantazh-7\"", purpose: "gas"); check("share: same knowledge once", "\(sharing.waiting.count)", "0")
+sharing.offer(keys: ["42435174"], name: "TOV \"Avantazh-7\"", purpose: "food"); check("share: changed knowledge again", "\(sharing.waiting.count)", "1")
+await sharing.flush()
 let sentBefore = bodies.count; await sharing.count(now: now); await sharing.count(now: now)
 let dec = bodies.last!
 check("count: once a day", "\(bodies.count - sentBefore) \(dec.contains("2026-12_"))", "1 true")
@@ -293,6 +299,15 @@ check("count: months are not linked", number(dec) != number(bodies.last!) && num
 sharing.isCounted = false; let quiet = bodies.count; await sharing.count(now: Naming.parse("11/06/2026")!)
 check("count: can be turned off", "\(bodies.count - quiet)", "0")
 box.removePersistentDomain(forName: "cheky-share-test")
+
+// Складні фото: загублені цифри, пробіли замість крапок, слово «СУМА» з помилкою
+let worn = Learner(url: nil, seed: URL(fileURLWithPath: "Sources/seed.json"))
+func hard(_ r: [String], _ qr: [String] = []) -> Reading { Parser.parse(r, qr: qr, learner: worn, now: now) }
+check("worn: tax number", ["TR1 324.355115247 01", "TH 228/35826104", "I 37673912259", "ПН 999999999999"].map { hard([$0, "Товар"]).supplier }.joined(separator: "|"), "DP \"LPP Ukraina\" AT \"LPP\"|DP \"IZIuMINKA\"|TOV \"HALAPROD\"|\(hard(["ПН 999999999999", "Товар"]).supplier)")
+check("worn: date", ["13 12 26 18-00-34 ЧЕК", "K 0973549 10 12-2026"].map { hard([$0]).date.map(Naming.screen.string) ?? "-" }.joined(separator: "|"), "12/13/26|12/10/26")
+check("worn: total", hard([":SNA 3119,46 ГРН", "519,91", "ЕЗГОТ КОВА 3119,46 ГРН"]).amount, "3119.46")
+check("acquirer is not a supplier", hard(["Товар", "#ТОВ Аваль"]).candidates.contains { $0.contains("Aval") } ? "yes" : "no", "no")
+check("price is not a supplier", hard(["ТОВ БУТ 147,00"]).supplier, "")
 
 // Чи годиться для звіту
 func v(_ r: [String], _ qr: [String] = []) -> String { Parser.verdict(r, qr: qr).map { "\($0.level) \($0.title)" } ?? "-" }
@@ -368,6 +383,13 @@ do {
     let lines = MonthReport.lines(Months.files(.init(year: 2026, month: 12), chosen: dec), learner: fresh)
     check("report lines", lines.map { "\($0.date.map(Naming.screen.string) ?? "-") \($0.supplier) \($0.amount) \($0.level)" }.joined(separator: "|"), "12/01/26 Kafe: Pryklad 3000.00 Не годиться|12/06/26 Nova nazva  Годиться|12/23/26 TOV \"A & B\" <x> 1.05 Годиться|12/23/26 TOV \"A & B\" <x> 100.50 Годиться")
     check("report: doubtful sums are named", "\(lines[1].why.hasPrefix("Суму не прочитано")) \(lines[2].why.hasPrefix("Звірте суму"))", "true true")
+    // Повтор: за номером чека з QR або за датою, сумою й постачальником
+    let one = Stub(date: "12/23/26", supplier: "TOV \"A\"", amount: "5.00", stamp: "4000000001/7")
+    func twin(_ d: String, _ s: String, _ a: String, _ n: String?) -> Bool { one.same(Stub(date: d, supplier: s, amount: a, stamp: n)) }
+    check("twin", "\(twin("", "", "", "4000000001/7")) \(twin("12/23/26", "TOV \"A\"", "5.00", "4000000001/8")) \(twin("12/23/26", "tov \"a\"", "5.00", nil)) \(twin("12/23/26", "TOV \"A\"", "6.00", nil)) \(Stub(date: "", supplier: "", amount: "", stamp: nil).same(Stub(date: "", supplier: "", amount: "", stamp: nil)))", "true false true false false")
+    let twice = out.appendingPathComponent("twice"); try? fm.removeItem(at: twice); try! fm.createDirectory(at: twice, withIntermediateDirectories: true)
+    for n in ["12:23:26 A.pdf", "12:23:26 A 2.pdf"] { try! Imaging.pdf([sc], title: "A", keywords: Card(date: Naming.parse("12/23/26")!, supplier: "A", purpose: "", amount: "5.00", verdict: good, check: false).keywords).write(to: twice.appendingPathComponent(n)) }
+    check("report: same receipt twice", MonthReport.lines(["12:23:26 A.pdf", "12:23:26 A 2.pdf"].map { twice.appendingPathComponent($0) }, learner: fresh).map { "\($0.level) \($0.why.hasPrefix("Схожий чек уже є: 12/23/26 A.pdf"))" }.joined(separator: "|"), "Годиться false|Перевірити true")
     let x = out.appendingPathComponent("report.xlsx"); try! MonthReport.xlsx(lines, title: "Грудень 26").write(to: x)
     let p = Process(), pipe = Pipe(); p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip"); p.arguments = ["-p", x.path, "xl/worksheets/sheet1.xml"]; p.standardOutput = pipe; try! p.run()
     let xml = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()

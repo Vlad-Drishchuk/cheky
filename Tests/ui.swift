@@ -14,7 +14,7 @@ import SwiftUI
         let store = Store.shared
         store.pasteboard = NSPasteboard(name: .init("cheky-test")) // не чіпати буфер користувача
         let host = NSHostingView(rootView: Root().environmentObject(store))
-        let win = NSWindow(contentRect: .init(x: 0, y: 0, width: 1160, height: 740), styleMask: [.titled], backing: .buffered, defer: false)
+        let win = NSWindow(contentRect: .init(x: 0, y: 0, width: 1300, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
         win.contentView = host
         func shot(_ name: String, dark: Bool = false) async {
             win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -28,10 +28,10 @@ import SwiftUI
         await shot("a-empty", dark: true)
         store.folder = pdfs
         // Перші фото чекають, доки людина відповість про спільну базу.
-        for k in ["share", "shareAsked", "shareWaiting"] { UserDefaults.standard.removeObject(forKey: k) }
+        for k in ["share", "shareAsked2", "shareWaiting"] { UserDefaults.standard.removeObject(forKey: k) }
         store.add(Array(files.prefix(2))); store.add(Array(files.dropFirst(2)))
         print("до відповіді: питає", store.asking, "чеків", store.items.count)
-        for (n, dark) in [("g-ask", false), ("g-ask-dark", true)] {
+        for (n, dark) in [("g-ask", false)] {
             let v = NSHostingView(rootView: AskShare {}); v.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             let w = NSWindow(contentRect: .init(origin: .zero, size: v.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
             w.isReleasedWhenClosed = false; w.appearance = v.appearance; w.contentView = v
@@ -47,7 +47,6 @@ import SwiftUI
         for i in store.items { print(i.url.lastPathComponent, "|", i.supplier, "|", i.dateText, i.checkDate ? "?" : "", "|", i.amount, i.checkAmount ? "?" : "") }
         store.selection = store.items[4].id
         await shot("b-list")
-        await shot("c-list-dark", dark: true)
         store.editingCrop = true
         await shot("d-crop")
         let id = store.items[4].id
@@ -87,7 +86,21 @@ import SwiftUI
         print("після виправлення збереженого:", store.items[6].savedURL!.lastPathComponent, "файлів", n, "→", try! FileManager.default.contentsOfDirectory(atPath: pdfs.path).count)
         store.add([files[0]]); await settle()
         print("вивчена назва:", store.items.last!.supplier, "|", store.items.last!.purpose)
-        for k in ["folder", "share", "shareAsked", "shareWaiting", "counted", "countedDay"] { UserDefaults.standard.removeObject(forKey: k) }
+        let kept = (try? FileManager.default.subpathsOfDirectory(atPath: pdfs.path).filter { $0.hasSuffix(".pdf") }.count) ?? 0
+        // Той самий файл удруге — повтор уже збереженого.
+        func where_(_ i: Item) -> String { switch store.twin(i) { case .item: return "у списку"; case .file: return "у папці"; case nil: return "нема" } }
+        print("повтор у списку:", where_(store.items.last!), "| перший чек сам собі не повтор:", where_(store.items[2]))
+        await shot("i-twin"); store.selection = store.items.last!.id; await shot("i-twin")
+        let before = store.unsaved.count; store.save(store.items); print("разом не зберігся:", store.unsaved.count == before, "|", store.notice ?? "-")
+        let again = store.items[2].part.url; store.clear(); store.add([again]); await settle(); try? await Task.sleep(for: .seconds(1))
+        print("повтор у папці:", store.items.map(where_))
+        store.save(store.items); print("окремо зберігся:", store.unsaved.isEmpty)
+        store.add([files[1]]); store.clear() // очистити, поки ще читається
+        await settle(); try? await Task.sleep(for: .seconds(4))
+        await shot("h-cleared")
+        print("після очищення: чеків", store.items.count, "| у запасі", Session(dir: store.session.dir).load(store.learner).count,
+              "| PDF", kept, "→", (try? FileManager.default.subpathsOfDirectory(atPath: pdfs.path).filter { $0.hasSuffix(".pdf") }.count) ?? 0, "| оригінали на місці:", files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+        for k in ["folder", "share", "shareAsked2", "shareWaiting", "counted", "countedDay"] { UserDefaults.standard.removeObject(forKey: k) }
         exit(0)
     }
 }

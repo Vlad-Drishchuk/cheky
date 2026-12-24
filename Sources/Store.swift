@@ -30,6 +30,7 @@ struct Item: Identifiable {
     var needsDate: Bool { phase == .ready && date == nil }
     var checkAmount: Bool { !amountEdited && !amount.isEmpty && reading.amountIsUncertain }
     var reportRow: String? { date.map { Report.row($0, supplier, purpose) } }
+    var stub: Stub { Stub(date: date.map(Naming.screen.string) ?? "", supplier: supplier, amount: amount, stamp: reading.stamp) }
     var checkDate: Bool { !dateEdited && date != nil && reading.dateIsUncertain }
 }
 
@@ -37,7 +38,7 @@ struct Item: Identifiable {
 final class Store: ObservableObject {
     static let shared = Store()
 
-    @Published var items: [Item] = [] { didSet { keepSoon() } }
+    @Published var items: [Item] = [] { didSet { twins = nil; keepSoon() } }
     @Published var selection: UUID?
     @Published var editingCrop = false
     @Published var copied: String? // що саме щойно скопійовано
@@ -53,6 +54,7 @@ final class Store: ObservableObject {
     let session = Session(dir: Learner.defaultURL.deletingLastPathComponent().appendingPathComponent("Session"))
     @Published var months: [Months.Month] = [] // за які є PDF
     @Published var reporting = false
+    @Published private(set) var saved: [URL: Stub] = [:] { didSet { twins = nil } } // чеки у збережених PDF, щоб помітити повтор
     private let queue = DispatchQueue(label: "receipts", qos: .userInitiated)
 
     init() {
@@ -97,6 +99,22 @@ final class Store: ObservableObject {
     var builtIn: (shops: Int, examples: Int) { learner.builtIn }
     var selected: Item? { items.first { $0.id == selection } }
     var unsaved: [Item] { items.filter { $0.phase == .ready && $0.savedURL == nil } }
+    enum Twin { case item(Item), file(URL) }
+    private var twins: [UUID: Twin]?
+    /// Такий самий чек, доданий раніше: у списку вище або вже збережений.
+    func twin(_ it: Item) -> Twin? {
+        if let twins { return twins[it.id] }
+        var found: [UUID: Twin] = [:]
+        let list = items.filter { $0.phase == .ready && !$0.scans.isEmpty }, stubs = list.map(\.stub)
+        let mine = Set(items.compactMap { ($0.savedURL ?? $0.lastURL)?.standardizedFileURL }) // PDF зі списку вже перевірені вище
+        let others = saved.filter { !mine.contains($0.key) }.sorted { $0.key.path < $1.key.path }
+        for (i, s) in stubs.enumerated() {
+            if let j = stubs[..<i].firstIndex(where: { $0.same(s) }) { found[list[i].id] = .item(list[j]) }
+            else if let f = others.first(where: { $0.value.same(s) }) { found[list[i].id] = .file(f.key) }
+        }
+        twins = found
+        return found[it.id]
+    }
     var pending: Int { items.filter { $0.phase == .waiting }.count }
 
     func update(_ id: UUID, _ change: (inout Item) -> Void) {
@@ -111,6 +129,7 @@ final class Store: ObservableObject {
     private func ask(then go: @escaping () -> Void) { afterAnswer.append(go); asking = true }
     func answered() {
         Share.shared.asked = true
+        for s in learner.confirmed { Share.shared.offer(keys: s.keys, name: Latin.name(s.name), purpose: s.purpose ?? "") }
         Task { await Share.shared.count() }
         let go = afterAnswer
         afterAnswer = []
@@ -263,6 +282,21 @@ final class Store: ObservableObject {
         if selection == id { selection = items.isEmpty ? nil : items[min(i, items.count - 1)].id }
     }
 
+    /// Незбережене зникне разом із правками, тож про нього перепитуємо.
+    func askClear() {
+        let lost = items.filter { $0.savedURL == nil }.count
+        if lost > 0 {
+            let a = NSAlert()
+            a.messageText = "Очистити весь список?"
+            a.informativeText = "Не збережено чеків: \(lost). Вони зникнуть зі списку разом із правками. Твої фото й збережені PDF залишаться."
+            a.addButton(withTitle: "Скасувати")
+            a.addButton(withTitle: "Очистити").hasDestructiveAction = true
+            guard a.runModal() == .alertSecondButtonReturn else { return }
+        }
+        clear()
+    }
+    func clear() { editingCrop = false; selection = nil; items = []; notice = nil }
+
     func clearSaved() {
         items.removeAll { $0.savedURL != nil }
         if selected == nil { selection = items.first?.id }
@@ -298,9 +332,12 @@ final class Store: ObservableObject {
 
     func save(_ list: [Item]) {
         let ready = list.filter { $0.phase == .ready && !$0.scans.isEmpty }
-        let dated = ready.filter { $0.date != nil }
+        // Коли зберігають усе разом, повтори лишаємо в списку. Якщо це справді різні чеки, їх зберігають окремо.
+        let twins = list.count > 1 ? ready.filter { twin($0) != nil } : []
+        let dated = ready.filter { r in r.date != nil && !twins.contains { $0.id == r.id } }
         if dated.isEmpty {
-            if let first = ready.first { selection = first.id; notice = "Впишіть дату, щоб зберегти чек" }
+            if let first = twins.first { selection = first.id; notice = "Ці чеки вже є. Якщо вони різні, збережіть кожен окремо" }
+            else if let first = ready.first { selection = first.id; notice = "Впишіть дату, щоб зберегти чек" }
             return
         }
         guard folder != nil || chooseFolder(), let folder else { return }
@@ -310,7 +347,7 @@ final class Store: ObservableObject {
             do {
                 let month = Months.folder(for: date, chosen: folder)
                 try FileManager.default.createDirectory(at: month, withIntermediateDirectories: true)
-                let card = Card(date: date, supplier: it.supplier, purpose: it.purpose, amount: it.amount, verdict: it.reading.verdict, check: it.checkAmount)
+                let card = Card(date: date, supplier: it.supplier, purpose: it.purpose, amount: it.amount, verdict: it.reading.verdict, check: it.checkAmount, stamp: it.stub.stamp)
                 let data = try Imaging.pdf(it.scans, title: it.supplier, keywords: card.keywords)
                 // Виправили вже збережений чек: старий файл — у Смітник, щоб не лишався дублікат.
                 // Новий PDF спершу пишемо окремо: якщо місця нема, старий лишиться на місці.
@@ -331,15 +368,25 @@ final class Store: ObservableObject {
         }
         learned = learner.summary
         findMonths()
-        let missing = ready.count - dated.count, wrong = dated.filter { $0.reading.verdict?.level == .bad }.count
+        let missing = ready.filter { $0.date == nil }.count, wrong = dated.filter { $0.reading.verdict?.level == .bad }.count
         notice = missing == 0 ? "Збережено PDF: \(done)" : "Збережено PDF: \(done). Без дати лишилося: \(missing)"
         if wrong > 0 { notice! += ". Не годиться для звіту: \(wrong)" }
+        if !twins.isEmpty { notice! += ". Схоже на повтор, не збережено: \(twins.count)"; selection = twins[0].id }
         if missing > 0 { selection = ready.first { $0.date == nil }?.id }
     }
 
     // MARK: Звіт за місяць
 
-    func findMonths() { months = folder.map(Months.all) ?? [] }
+    func findMonths() {
+        months = folder.map(Months.all) ?? []
+        guard let folder else { return saved = [:] }
+        let list = months
+        DispatchQueue.global(qos: .utility).async {
+            var found: [URL: Stub] = [:]
+            for f in list.flatMap({ Months.files($0, chosen: folder) }).map(\.standardizedFileURL) { if let s = Card(pdf: f)?.stub { found[f] = s } }
+            DispatchQueue.main.async { if self.folder == folder { self.saved = found } }
+        }
+    }
 
     func report(_ m: Months.Month, show: Bool = true) {
         guard let folder, !reporting else { return }
@@ -387,7 +434,8 @@ final class Store: ObservableObject {
         }
         learner.learnShop(keys: r.keys, header: r.header, name: it.supplier, dayFirst: swapped.map { !$0.dayFirst! } ?? hit?.dayFirst, purpose: it.purpose)
         learner.learnPurpose(kind: r.kind, keys: r.keys, text: it.purpose, edited: it.purposeEdited)
-        if it.supplierEdited, !Share.isBank(it.scans.flatMap(\.rows)) { Share.shared.offer(keys: r.keys, name: it.supplier) }
+        let word = it.purpose.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !Share.isBank(it.scans.flatMap(\.rows)) { Share.shared.offer(keys: r.keys, name: it.supplier, purpose: word) }
         learner.learnDate(r.dateHits, truth: date)
         for p in it.parts where !p.cropEdited { learner.learnCrop(p.candidates, truth: p.quad) }
         learner.noteConfirmed()

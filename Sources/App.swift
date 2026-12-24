@@ -4,29 +4,23 @@ import UniformTypeIdentifiers
 /// У новому SDK @State — макрос, для якого потрібен Xcode. Псевдонім бере звичайну обгортку і збирається без нього.
 typealias Local<V> = SwiftUI.State<V>
 
-// Кольори: світлий фон, великі пастельні картки й чорні «пігулки».
+// Кольори: світле тло, чорна панель зліва, соковиті картки з фігурами й чорні «пігулки». Тема завжди світла.
 extension Color {
-    static func pair(_ l: UInt32, _ d: UInt32) -> Color {
-        func c(_ v: UInt32) -> NSColor { NSColor(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1) }
-        return Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? c(d) : c(l) })
-    }
-    static func one(_ v: UInt32) -> Color { pair(v, v) }
-    static let desk = pair(0xF4F4F6, 0x111319)
-    static let sheet = pair(0xFFFFFF, 0x1D2029)
-    static let ink = pair(0x0C0E16, 0xF4F4F6)
-    static let soft = pair(0x646A78, 0xA6ACBA)
-    static let line = pair(0xCDD0D9, 0x3A3F4D)
-    static let dock = pair(0x0C0E16, 0x2C303D)
-    static let carbon = pair(0x5B3FD6, 0xB9A6FF)
-    static let alert = pair(0xB3264E, 0xFF8FAC)
-    // Картки однакові в обох темах, текст на них завжди темний.
-    static let night = one(0x0C0E16)
-    static let lilac = one(0xB5A1FF)
+    static func one(_ v: UInt32) -> Color { Color(.sRGB, red: Double(v >> 16 & 255) / 255, green: Double(v >> 8 & 255) / 255, blue: Double(v & 255) / 255) }
+    static let desk = one(0xF1F0F3)
+    static let sheet = Color.white
+    static let ink = one(0x0B0A0D)
+    static let soft = one(0x66646E)
+    static let line = one(0xD2D0D8)
+    static let night = ink
+    static let carbon = one(0x8A2C86)
+    static let alert = one(0xB3264E)
+    static let sun = one(0xF9D044)
+    static let pink = one(0xEDB4E6)
+    static let olive = one(0xA9BF45)
+    static let sky = one(0xA9CBF7)
+    static let lilac = one(0xCBBEF5)
     static let mango = one(0xFFBE5C)
-    static let sky = one(0xA9CBFF)
-    static let pink = one(0xFBA3FF)
-    static let mint = one(0x9FE8BE)
-    static let lemon = one(0xFFE66B)
     static let rose = one(0xFF9FB2)
 }
 extension Font {
@@ -37,7 +31,44 @@ extension Font {
     }
 }
 extension View {
-    func card(_ c: Color, _ pad: CGFloat = 16) -> some View { padding(pad).background(c, in: RoundedRectangle(cornerRadius: 22, style: .continuous)) }
+    func card(_ c: Color, _ pad: CGFloat = 16) -> some View { padding(pad).background(c, in: RoundedRectangle(cornerRadius: 18, style: .continuous)) }
+    /// Картка з великою фігурою, що виглядає з кута.
+    func card<S: Shape>(_ c: Color, _ pad: CGFloat = 16, _ shape: S, _ size: CGFloat, x: CGFloat = 0, y: CGFloat = 0) -> some View {
+        padding(pad).background {
+            c.overlay(alignment: .bottomTrailing) { shape.fill(Color.black.opacity(0.09)).frame(width: size, height: size).offset(x: x, y: y) }
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+    }
+}
+
+/// Зірка з гострими чи м'якими променями.
+struct Burst: Shape {
+    var rays = 8, depth: CGFloat = 0.62
+    func path(in r: CGRect) -> Path {
+        let c = CGPoint(x: r.midX, y: r.midY), big = min(r.width, r.height) / 2
+        return Path { p in
+            for i in 0..<(rays * 2) {
+                let a = CGFloat(i) * .pi / CGFloat(rays) - .pi / 2, d = i % 2 == 0 ? big : big * depth
+                let q = CGPoint(x: c.x + cos(a) * d, y: c.y + sin(a) * d)
+                if i == 0 { p.move(to: q) } else { p.addLine(to: q) }
+            }
+            p.closeSubpath()
+        }
+    }
+}
+/// Чотири пелюстки навхрест.
+struct Clover: Shape {
+    func path(in r: CGRect) -> Path {
+        let w = r.width * 0.36, bar = CGRect(x: r.midX - w / 2, y: r.minY, width: w, height: r.height)
+        var p = Path()
+        for a in [CGFloat.pi / 4, -.pi / 4] {
+            p.addPath(Path(roundedRect: bar, cornerRadius: w * 0.3), transform: CGAffineTransform(translationX: r.midX, y: r.midY).rotated(by: a).translatedBy(x: -r.midX, y: -r.midY))
+        }
+        return p
+    }
+}
+struct Wedge: Shape {
+    func path(in r: CGRect) -> Path { Path { p in p.addLines([CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.midX, y: r.maxY)]); p.closeSubpath() } }
 }
 
 /// Відірваний край чекової стрічки.
@@ -58,7 +89,7 @@ struct Torn: Shape {
     }
 }
 
-/// Головна дія: чорна «пігулка» (у темній темі біла).
+/// Головна дія: чорна «пігулка».
 struct Solid: ButtonStyle {
     var fill = Color.ink, text = Color.desk
     @Environment(\.isEnabled) var on
@@ -101,7 +132,7 @@ struct Round: ButtonStyle {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) { Task { @MainActor in Store.shared.add(urls) } }
-    func applicationDidFinishLaunching(_ n: Notification) { Updates.shared.check(quiet: true) }
+    func applicationDidFinishLaunching(_ n: Notification) { NSApp.appearance = NSAppearance(named: .aqua); Updates.shared.check(quiet: true) }
     func applicationWillTerminate(_ n: Notification) { Store.shared.quitting() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
@@ -115,9 +146,10 @@ struct ChekyApp: App {
 
     var body: some Scene {
         Window("Чеки", id: "main") {
-            Root().environmentObject(store).frame(minWidth: 1000, minHeight: 640)
+            Root().environmentObject(store).frame(minWidth: 1080, minHeight: 680)
         }
-        .defaultSize(width: 1220, height: 800)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1300, height: 820)
         .commands {
             CommandGroup(after: .appInfo) { Button("Перевірити оновлення…") { Updates.shared.check(quiet: false) }; ShareToggle(); CountToggle() }
             CommandGroup(replacing: .newItem) {
@@ -141,6 +173,7 @@ struct ChekyApp: App {
                 Divider()
                 Button("Прибрати зі списку") { if let i = store.selection { store.remove(i) } }.keyboardShortcut(.delete)
                 Button("Прибрати збережені") { store.clearSaved() }
+                Button("Очистити весь список…") { store.askClear() }.keyboardShortcut(.delete, modifiers: [.command, .shift]).disabled(store.items.isEmpty)
                 Divider()
                 Button("Забути навчене…") { store.forget() }
             }
@@ -155,12 +188,13 @@ struct Root: View {
     var body: some View {
         VStack(spacing: 0) {
             UpdateBanner()
-            if store.items.isEmpty { Empty(hovering: hovering) }
-            else {
-                HStack(spacing: 0) {
-                    Sidebar().frame(width: 264)
+            HStack(spacing: 0) {
+                Rail().frame(width: 208)
+                if store.items.isEmpty { Empty(hovering: hovering) }
+                else {
+                    Sidebar().frame(width: 262)
                     Stage().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if let it = store.selected { Details(item: it).id(it.id).frame(width: 330) }
+                    if let it = store.selected { Details(item: it).id(it.id).frame(width: 322) }
                 }
             }
         }
@@ -168,9 +202,10 @@ struct Root: View {
         .background(Color.desk)
         .foregroundStyle(Color.ink)
         .tint(.carbon)
+        .preferredColorScheme(.light)
         .overlay {
             if hovering && !store.items.isEmpty {
-                RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.lilac, lineWidth: 5).padding(6).allowsHitTesting(false)
+                RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.sun, lineWidth: 5).padding(6).allowsHitTesting(false)
             }
         }
         .onDrop(of: [.fileURL, .image, .pdf], isTargeted: $hovering) { drop($0) }
@@ -208,19 +243,19 @@ struct Empty: View {
                 Spacer(minLength: 0)
             }
             .foregroundStyle(Color.night).padding(30).frame(height: 270)
-            .background(Color.lilac, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+            .background(Color.pink, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
             .overlay(alignment: .trailing) { Shapes(lifted: hovering).frame(width: 270, height: 320).offset(x: -14, y: -16) }
             HStack(spacing: 14) {
-                step("crop", "Обріже", "кожен чек окремо", .mango)
-                step("text.viewfinder", "Прочитає", "дату, постачальника, суму", .sky)
-                step("doc.fill", "Збереже", "PDF із датою в назві", .pink)
+                step("crop", "Обріже", "кожен чек окремо", .sun)
+                step("text.viewfinder", "Прочитає", "дату, магазин, суму", .sky)
+                step("doc.fill", "Збереже", "PDF із датою в назві", .olive)
             }
             if store.warmingUp {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Готую розпізнавання. Перший запуск може тривати до двох хвилин.") }
                     .font(.ui(12)).foregroundStyle(Color.soft).padding(.top, 8)
             }
         }
-        .frame(width: 700).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: 700).padding(.horizontal, 28).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     private func step(_ icon: String, _ title: String, _ text: String, _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -262,20 +297,70 @@ struct Shapes: View {
             }
             .rotationEffect(.degrees(-16)).shadow(color: .one(0x3A2790).opacity(0.28), radius: 10, y: 8).offset(x: 4, y: lifted ? -92 : -72)
             Circle().strokeBorder(shade(0xFFF36B, 0xE9C400), lineWidth: 19).frame(width: 72, height: 72).shadow(color: .one(0x3A2790).opacity(0.25), radius: 7, y: 6).offset(x: -78, y: lifted ? 62 : 78)
-            ball(0xA5C2C6, 0x54767E, 0x2C444C, 74).offset(x: 88, y: lifted ? 50 : 72)
-            ball(0xFFE6DA, 0xF3BFA8, 0xC98468, 40).offset(x: 52, y: 106)
+            ball(0xD3E286, 0x9DB43A, 0x66781F, 74).offset(x: 88, y: lifted ? 50 : 72)
+            ball(0xE2EEFF, 0xA9CBF7, 0x6A93CC, 40).offset(x: 52, y: 106)
         }
         .animation(.snappy(duration: 0.3), value: lifted).accessibilityHidden(true)
+    }
+}
+
+/// Чорна панель: усе, що стосується списку, папки й навчання.
+struct Rail: View {
+    @EnvironmentObject var store: Store
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("чеки").font(.wide(28, .bold)).padding(.leading, 12).padding(.bottom, 18)
+            group("Список")
+            Button { store.openPanel() } label: { line("Додати фото", "plus", .pink) }
+            Button { store.askClear() } label: { line("Очистити список", "trash") }.disabled(store.items.isEmpty).help("Прибрати всі чеки зі списку. Збережені PDF залишаться.")
+            group("Папка для PDF").padding(.top, 16)
+            if let f = store.folder {
+                Button { NSWorkspace.shared.open(Months.base(f)) } label: { line(Months.base(f).lastPathComponent, "folder") }.help("Відкрити: \(Months.base(f).path)")
+            }
+            Button { store.chooseFolder() } label: { line(store.folder == nil ? "Вибрати папку" : "Змінити папку", "folder.badge.gearshape") }
+            if !store.months.isEmpty {
+                Menu { ReportMonths() } label: { line("Звіт в Excel", "tablecells") }
+                    .menuStyle(.button).menuIndicator(.hidden).disabled(store.reporting).help("Таблиця за місяць: дати, суми й що не годиться")
+            }
+            Spacer(minLength: 16)
+            Memory().padding(.horizontal, 12)
+        }
+        .buttonStyle(RailButton())
+        .foregroundStyle(.white).padding(.horizontal, 8).padding(.top, 46).padding(.bottom, 18)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color.ink, in: UnevenRoundedRectangle(bottomTrailingRadius: 22, topTrailingRadius: 22, style: .continuous))
+        .padding(.trailing, 8).ignoresSafeArea(edges: .top)
+    }
+    private func group(_ t: String) -> some View { Text(t).font(.ui(12)).foregroundStyle(Color.one(0xA3A0AD)).padding(.leading, 12).padding(.bottom, 4) }
+    private func line(_ t: String, _ icon: String, _ c: Color = .white) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 13, weight: .medium)).frame(width: 18)
+            Text(t).font(.ui(13, .medium)).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+        }.foregroundStyle(c)
+    }
+}
+struct RailButton: ButtonStyle {
+    @Environment(\.isEnabled) var on
+    @Local private var over = false
+    func makeBody(configuration c: Configuration) -> some View {
+        c.label.padding(.horizontal, 12).frame(height: 34)
+            .background(Color.white.opacity(c.isPressed ? 0.22 : over && on ? 0.12 : 0), in: Capsule())
+            .contentShape(Capsule()).opacity(on ? 1 : 0.4).onHover { over = $0 }
     }
 }
 
 struct Sidebar: View {
     @EnvironmentObject var store: Store
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Чеки").font(.wide(22, .bold))
+                Text("\(store.items.count)").font(.ui(13, .medium)).monospacedDigit().foregroundStyle(Color.soft)
+            }.padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 4)
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 4) { ForEach(store.items) { Row(item: $0).id($0.id) } }.padding(10)
+                    LazyVStack(spacing: 6) { ForEach(store.items) { Row(item: $0).id($0.id) } }.padding(.horizontal, 6).padding(.vertical, 8)
                 }
                 .onChange(of: store.selection) { _, id in if let id { proxy.scrollTo(id) } }
             }
@@ -290,21 +375,7 @@ struct Sidebar: View {
                 }
                 Button(store.unsaved.isEmpty ? "Усе збережено" : "Зберегти всі PDF (\(store.unsaved.count))") { store.save(store.unsaved) }
                     .buttonStyle(Solid()).disabled(store.unsaved.isEmpty)
-                Button { store.openPanel() } label: { Label("Додати фото", systemImage: "plus").frame(maxWidth: .infinity) }.buttonStyle(Quiet())
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Папка для PDF").font(.ui(12)).foregroundStyle(Color.soft)
-                    if let f = store.folder {
-                        Button { NSWorkspace.shared.open(Months.base(f)) } label: { Label(Months.base(f).lastPathComponent, systemImage: "folder").lineLimit(1).truncationMode(.middle) }
-                            .buttonStyle(.plain).font(.ui(13, .medium)).help("Відкрити: \(Months.base(f).path)")
-                    }
-                    Button { store.chooseFolder() } label: { Text(store.folder == nil ? "Вибрати папку" : "Змінити папку").frame(maxWidth: .infinity) }
-                        .buttonStyle(Quiet())
-                    if !store.months.isEmpty {
-                        Menu { ReportMonths() } label: { Label("Звіт в Excel", systemImage: "tablecells").frame(maxWidth: .infinity) }
-                            .menuStyle(.button).buttonStyle(Quiet()).menuIndicator(.hidden).disabled(store.reporting).help("Таблиця за місяць: дати, суми й що не годиться")
-                    }
-                }
-            }.padding(14)
+            }.padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 14)
         }
     }
 }
@@ -325,17 +396,21 @@ struct Row: View {
                     Rectangle().fill(Color.desk)
                     if let p = item.parts[0].scan?.preview { Image(nsImage: p).resizable().scaledToFill().frame(width: 36, height: 46, alignment: .top) }
                 }.frame(width: 36, height: 46).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 5) {
                     Text(title).font(.ui(13, .medium)).lineLimit(1)
-                    status.font(.ui(12)).lineLimit(1)
+                    HStack(spacing: 6) {
+                        status.font(.ui(12, .medium)).monospacedDigit().lineLimit(1)
+                        if item.savedURL != nil { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).help("Збережено").accessibilityLabel("Збережено") }
+                        if store.twin(item) != nil { Text("повтор").font(.ui(12, .medium)).foregroundStyle(Color.alert) }
+                    }
                 }
                 Spacer(minLength: 0)
                 if item.phase == .ready, let v = item.reading.verdict, v.level != .good {
-                    Image(systemName: v.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(on ? v.color : v.level == .bad ? Color.alert : Color.soft).help(v.title).accessibilityLabel(v.title)
+                    Image(systemName: v.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(v.level == .bad ? Color.alert : Color.ink).help(v.title).accessibilityLabel(v.title)
                 }
             }
-            .padding(8).padding(.trailing, 6).foregroundStyle(on ? .white : Color.ink)
-            .background(on ? Color.dock : .clear, in: RoundedRectangle(cornerRadius: 18, style: .continuous)).contentShape(Rectangle())
+            .padding(8).padding(.trailing, 6).foregroundStyle(Color.ink)
+            .background(on ? Color.pink : Color.sheet.opacity(0.7), in: RoundedRectangle(cornerRadius: 16, style: .continuous)).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -351,15 +426,15 @@ struct Row: View {
     private var on: Bool { store.selection == item.id }
     @ViewBuilder private var status: some View {
         switch item.phase {
-        case .waiting: Text("Розпізнаю").foregroundStyle((on ? .one(0xB4B9C6) : Color.soft))
-        case .failed: Text("Не відкрився").foregroundStyle((on ? .one(0xFF9DB5) : Color.alert))
+        case .waiting: Text("Розпізнаю").foregroundStyle(Color.soft)
+        case .failed: pill("Не відкрився", .rose)
         case .ready:
-            if item.needsDate { Text("Впишіть дату").foregroundStyle((on ? .one(0xFF9DB5) : Color.alert)) }
-            else if item.checkDate { Text("\(item.dateText), перевірте").foregroundStyle((on ? .one(0xFF9DB5) : Color.alert)) }
-            else if item.savedURL != nil { HStack(spacing: 4) { Text(item.dateText); Image(systemName: "checkmark") }.foregroundStyle((on ? .one(0xC3B3FF) : Color.carbon)) }
-            else { Text(item.dateText).foregroundStyle((on ? .one(0xB4B9C6) : Color.soft)) }
+            if item.needsDate { pill("Впишіть дату", .rose) }
+            else if item.checkDate { pill(item.dateText + "?", .mango) }
+            else { pill(item.dateText, on ? .white : .sky) }
         }
     }
+    private func pill(_ t: String, _ c: Color) -> some View { Text(t).padding(.horizontal, 8).padding(.vertical, 2).background(c, in: Capsule()) }
 }
 
 struct Stage: View {
@@ -386,7 +461,7 @@ struct Stage: View {
                                 Text("\(it.at + 1) з \(it.parts.count)").font(.ui(13, .medium)).monospacedDigit().foregroundStyle(.white).fixedSize()
                                 Button { store.update(it.id) { $0.at += 1 } } label: { Image(systemName: "chevron.right") }.disabled(it.at == it.parts.count - 1).help("Наступна сторінка").accessibilityLabel("Наступна сторінка")
                             }
-                        }.buttonStyle(Dock()).padding(5).background(Color.dock, in: Capsule())
+                        }.buttonStyle(Dock()).padding(5).background(Color.ink, in: Capsule())
                     }
                 }.padding(22)
             }
@@ -501,18 +576,18 @@ struct Memory: View {
         let l = store.learned
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Локальний ШІ").font(.ui(12, .semibold)).foregroundStyle(Color.ink)
+                Text("Локальний ШІ").font(.ui(12, .semibold))
                 Spacer()
-                Text(store.learnedSize).font(.ui(12, .semibold)).monospacedDigit().foregroundStyle(Color.ink)
+                Text(store.learnedSize).font(.ui(12, .semibold)).monospacedDigit()
                     .help("Стільки місця на цьому Mac займає навчене. Сама модель розпізнавання вбудована в macOS.")
             }
             Text("Уже знає компаній: \(store.builtIn.shops)." + (l.receipts == 0
                  ? " Далі вчиться на твоїх чеках." : " Від тебе вивчив чеків: \(l.receipts), магазинів: \(l.shops), обрізок: \(l.crops)."))
-                .font(.ui(12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
-            ShareToggle().font(.ui(12, .medium)).padding(.top, 8)
+                .font(.ui(12)).foregroundStyle(Color.one(0xA3A0AD)).fixedSize(horizontal: false, vertical: true)
+            ShareToggle().toggleStyle(.switch).controlSize(.mini).environment(\.colorScheme, .dark).font(.ui(12, .medium)).tint(.pink).padding(.top, 8)
             ShareWaiting()
-            Button("Що саме надсилається") { explain = true }.buttonStyle(.plain).font(.ui(12, .medium)).foregroundStyle(Color.carbon)
-                .popover(isPresented: $explain) { ShareInfo() }
+            Button("Що саме надсилається") { explain = true }.buttonStyle(.plain).font(.ui(12, .medium)).foregroundStyle(Color.pink)
+                .popover(isPresented: $explain) { ShareInfo().foregroundStyle(Color.ink) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -559,7 +634,7 @@ struct CountToggle: View {
 
 extension Verdict {
     var symbol: String { level == .good ? "checkmark.seal.fill" : level == .check ? "exclamationmark.triangle.fill" : "xmark.octagon.fill" }
-    var color: Color { level == .good ? .mint : level == .check ? .lemon : .rose }
+    var color: Color { level == .good ? .olive : level == .check ? .mango : .rose }
     var answer: String { level == .good ? "Годиться для звіту" : level == .check ? "Перевірте для звіту" : "Не годиться для звіту" }
 }
 
@@ -577,19 +652,43 @@ struct VerdictCard: View {
                 }
             }
             Spacer(minLength: 0)
-        }.foregroundStyle(Color.night).card(verdict.color, 14).accessibilityElement(children: .contain)
+        }.foregroundStyle(Color.night).card(verdict.color, 14, Wedge(), 74, x: 10, y: 22).accessibilityElement(children: .contain)
     }
+}
+
+/// Такий чек уже додавали.
+struct TwinCard: View {
+    @EnvironmentObject var store: Store
+    let twin: Store.Twin
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "doc.on.doc.fill").font(.system(size: 16, weight: .semibold)).padding(.top, 1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Схоже на повтор").font(.wide(15))
+                switch twin {
+                case .item(let o):
+                    Text("Такий чек уже є у списку.").font(.ui(12))
+                    link("Показати той чек") { store.selection = o.id }
+                case .file(let u):
+                    Text("Уже збережено: \(Naming.shown(u))").font(.ui(12)).fixedSize(horizontal: false, vertical: true)
+                    link("Показати у Finder") { NSWorkspace.shared.activateFileViewerSelecting([u]) }
+                }
+            }
+            Spacer(minLength: 0)
+        }.foregroundStyle(Color.night).card(.rose, 14).accessibilityElement(children: .contain)
+    }
+    private func link(_ t: String, _ go: @escaping () -> Void) -> some View { Button(action: go) { Text(t).underline() }.buttonStyle(.plain).font(.ui(12, .bold)).padding(.top, 3) }
 }
 
 struct ShareInfo: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Лише код і назва компанії").font(.wide(15))
-            Text("Коли ви виправили постачальника і зберегли чек, програма надсилає:")
-            Text("42435174\nTOV \"Avantazh-7\"").font(.ui(13, .semibold).monospacedDigit()).foregroundStyle(Color.night).frame(maxWidth: .infinity, alignment: .leading).card(.sky, 12)
+            Text("Лише знання, без чеків").font(.wide(15))
+            Text("Коли ви зберігаєте чек від компанії, програма надсилає (і один раз про вже збережені):")
+            Text("42435174\nTOV \"Avantazh-7\"\ngas").font(.ui(13, .semibold).monospacedDigit()).foregroundStyle(Color.night).frame(maxWidth: .infinity, alignment: .leading).card(.sky, 12)
             Text("і випадковий номер, щоб один комп'ютер мав один голос. Як і будь-який сайт, сервер Google бачить IP-адресу.")
-            Text("Ніколи не надсилаються фото, PDF, суми, дати, призначення, картки, банківські квитанції, імена та ФОП.")
-            Text("Перевірені назви отримують усі користувачі програми.").foregroundStyle(Color.soft)
+            Text("Ніколи не надсилаються фото, PDF, суми, дати, призначення своїми словами, картки, банківські квитанції, імена та ФОП.")
+            Text("Перевірені знання програма кожного завантажує у фоні під час запуску.").foregroundStyle(Color.soft)
         }
         .font(.ui(13)).fixedSize(horizontal: false, vertical: true).padding(18).frame(minWidth: 320, idealWidth: 320, maxWidth: 356)
     }
@@ -607,7 +706,7 @@ struct UpdateBanner: View {
     }
     private func bar<V: View>(_ t: String, @ViewBuilder _ action: () -> V) -> some View {
         HStack(spacing: 14) { Text(t).font(.ui(13, .medium)); action().buttonStyle(Quiet()) }
-            .foregroundStyle(Color.night).frame(maxWidth: .infinity).padding(.vertical, 8).background(Color.lilac)
+            .foregroundStyle(Color.night).frame(maxWidth: .infinity).padding(.vertical, 8).background(Color.sun)
     }
 }
 
@@ -620,7 +719,6 @@ struct Details: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if item.phase == .ready { fields }
-                Memory().padding(.horizontal, 6).padding(.top, 10)
             }.padding(.vertical, 14).padding(.trailing, 14)
         }.scrollIndicators(.never)
     }
@@ -646,8 +744,9 @@ struct Details: View {
             .textFieldStyle(.plain).font(.wide(36, .bold).monospacedDigit())
             if item.needsDate { hint(item.dateText.isEmpty ? "На чеку не видно дати. Впишіть її або виберіть у календарі." : "Формат: 12/23/26") }
             else if item.checkDate { hint("Місяць і день можна прочитати двома способами. Звірте з чеком.") }
-        }.foregroundStyle(Color.night).card(.lilac)
+        }.foregroundStyle(Color.night).card(.sun, 16, Clover(), 112, x: 22, y: 40)
 
+        if let t = store.twin(item) { TwinCard(twin: t) }
         if let v = item.reading.verdict { VerdictCard(verdict: v) }
 
         VStack(alignment: .leading, spacing: 4) {
@@ -670,7 +769,7 @@ struct Details: View {
                 store.update(item.id) { $0.supplier = v; $0.supplierEdited = true; $0.savedURL = nil }
             }), prompt: prompt("Назва"), axis: .vertical)
             .textFieldStyle(.plain).font(.wide(17)).lineLimit(1...4)
-        }.foregroundStyle(Color.night).card(.mango)
+        }.foregroundStyle(Color.night).card(.pink, 16, Circle(), 110, x: 34, y: 46)
 
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
@@ -682,7 +781,7 @@ struct Details: View {
                 }), prompt: prompt("0.00")).textFieldStyle(.plain).font(.wide(17).monospacedDigit())
                 if item.checkAmount { hint("Суми різні. Звірте з чеком.") }
                 Spacer(minLength: 0)
-            }.foregroundStyle(Color.night).frame(maxWidth: .infinity, maxHeight: .infinity).card(.sky, 14)
+            }.foregroundStyle(Color.night).frame(maxWidth: .infinity, maxHeight: .infinity).card(.sky, 14, Burst(), 84, x: 16, y: 26)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) { label("Призначення"); copyIcon("purpose", item.purpose, "Копіювати призначення") }
                 HStack(alignment: .top, spacing: 6) {
@@ -693,7 +792,7 @@ struct Details: View {
                 purposes
                 }
                 Spacer(minLength: 0)
-            }.foregroundStyle(Color.night).frame(maxWidth: .infinity, maxHeight: .infinity).card(.pink, 14)
+            }.foregroundStyle(Color.night).frame(maxWidth: .infinity, maxHeight: .infinity).card(.lilac, 14)
         }.fixedSize(horizontal: false, vertical: true)
 
         Button { store.copyReport([item], as: "row") } label: {

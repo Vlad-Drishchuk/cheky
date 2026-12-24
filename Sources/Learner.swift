@@ -35,11 +35,11 @@ final class Learner {
     private var base = Base()
     /// Компанії, які підтвердили інші користувачі. Важливіші за вбудовані, але не за твої.
     private var common: [Shop] = []
-    func setShared(_ list: [(code: String, name: String)]) {
+    func setShared(_ list: [Share.Entry]) {
         locked {
             common = list.map { e in
                 let old = base.shops.first { $0.keys.contains { Self.sameKey($0, e.code) } }
-                return Shop(keys: [e.code], header: [], name: e.name, dayFirst: old?.dayFirst, purpose: old?.purpose)
+                return Shop(keys: [e.code], header: [], name: e.name, dayFirst: old?.dayFirst, purpose: e.purpose ?? old?.purpose)
             }
         }
     }
@@ -159,6 +159,26 @@ final class Learner {
         }
     }
 
+    /// Номер із загубленою чи хибною цифрою: шукаємо єдину компанію, чий 12-значний номер відрізняється не більше ніж двома знаками.
+    func recall(near numbers: [String]) -> Shop? {
+        locked {
+            for shops in [state.shops, common, base.shops] {
+                let hits = shops.filter { s in s.keys.contains { k in k.count == 12 && k.allSatisfy(\.isNumber) && numbers.contains { Self.distance($0, k) <= 2 } } }
+                if let last = hits.last, Set(hits.map(\.name)).count == 1 { return last }
+            }
+            return nil
+        }
+    }
+    private static func distance(_ a: String, _ b: String) -> Int {
+        let a = Array(a.utf8), b = Array(b.utf8)
+        var row = Array(0...b.count)
+        for i in a.indices {
+            var last = row[0]; row[0] = i + 1
+            for j in b.indices { let up = row[j + 1]; row[j + 1] = min(up + 1, row[j] + 1, last + (a[i] == b[j] ? 0 : 1)); last = up }
+        }
+        return row[b.count]
+    }
+
     func learnShop(keys: [String], header: [String], name: String, dayFirst: Bool?, purpose: String = "") {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !(keys.isEmpty && header.isEmpty) else { return }
@@ -175,6 +195,9 @@ final class Learner {
             save()
         }
     }
+
+    /// Уже підтверджені компанії для спільних знань. Без шапки — це з банківських квитанцій, їх не віддаємо.
+    var confirmed: [Shop] { locked { state.shops.filter { !$0.header.isEmpty } } }
 
     // MARK: Призначення
 

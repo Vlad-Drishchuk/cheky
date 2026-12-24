@@ -3,9 +3,9 @@ import Foundation
 import Network
 
 /// Спільне навчання. Вимкнене, доки людина сама не поставить галочку.
-/// Надсилається лише код ЄДРПОУ компанії та її назва; ФОП, імена, суми, дати, банківські квитанції і самі чеки — ніколи.
+/// Надсилається лише код ЄДРПОУ компанії, її назва і загальне призначення зі списку Purpose.shareable; ФОП, імена, суми, дати, банківські квитанції і самі чеки — ніколи.
 final class Share: ObservableObject {
-    struct Entry: Codable, Equatable { var code: String; var name: String }
+    struct Entry: Codable, Equatable { var code: String; var name: String; var purpose: String? }
 
     static let shared = Share(defaults: .standard)
     static let database = "projects/cheky-receipts/databases/(default)/documents"
@@ -24,8 +24,9 @@ final class Share: ObservableObject {
     @Published var isCounted: Bool { didSet { defaults.set(isCounted, forKey: "counted") } }
     /// Чи людина вже відповіла про спільну базу. Питаємо один раз, перед першими фото.
     var asked: Bool {
-        get { defaults.bool(forKey: "shareAsked") }
-        set { defaults.set(newValue, forKey: "shareAsked") }
+        // «2»: до 1.9 обіцяли не надсилати призначення, тож тих, хто вже відповів, питаємо ще раз.
+        get { defaults.bool(forKey: "shareAsked2") }
+        set { defaults.set(newValue, forKey: "shareAsked2") }
     }
     /// Ще не надіслане. Лежить на диску, тож переживає і відсутність інтернету, і закриття програми.
     private(set) var waiting: [Entry] {
@@ -57,11 +58,11 @@ final class Share: ObservableObject {
         return nil
     }
     /// Те саме правило стоїть і в базі (firestore.rules).
-    static func entry(keys: [String], name: String) -> Entry? {
+    static func entry(keys: [String], name: String, purpose: String = "") -> Entry? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard name.count <= 80, name.range(of: #"^(TOV|AT|PRAT|PAT|DP|PII|KP) [A-Za-z0-9 "&.,+()/-]{2,}$"#, options: .regularExpression) != nil,
               let code = code(keys) else { return nil }
-        return Entry(code: code, name: name)
+        return Entry(code: code, name: name, purpose: Purpose.shareable.contains(purpose) ? purpose : nil)
     }
 
     /// Квитанції й перекази не надсилаємо зовсім, навіть коли отримувач — фірма.
@@ -71,10 +72,17 @@ final class Share: ObservableObject {
 
     // MARK: Надсилання
 
-    func offer(keys: [String], name: String) {
-        guard isOn, let e = Self.entry(keys: keys, name: name) else { return }
+    func offer(keys: [String], name: String, purpose: String = "") {
+        guard isOn, asked, let e = Self.entry(keys: keys, name: name, purpose: purpose) else { return }
+        // Те саме з кожним чеком не повторюємо.
+        guard !sent.contains(Self.mark(e)) else { return }
         waiting = waiting.filter { $0.code != e.code } + [e]
         Task { await flush() }
+    }
+    private static func mark(_ e: Entry) -> String { [e.code, e.name, e.purpose ?? ""].joined(separator: "|") }
+    private var sent: [String] {
+        get { defaults.stringArray(forKey: "shareSent") ?? [] }
+        set { defaults.set(Array(newValue.suffix(3000)), forKey: "shareSent") }
     }
 
     /// Один комп'ютер — один голос за компанію. Різні компанії між собою не пов'язані.
@@ -85,7 +93,7 @@ final class Share: ObservableObject {
     }
 
     func request(_ e: Entry) -> URLRequest {
-        commit("names/\(e.code)_\(voter(e.code))", ["code": e.code, "name": e.name])
+        commit("names/\(e.code)_\(voter(e.code))", ["code": e.code, "name": e.name].merging(e.purpose.map { ["purpose": $0] } ?? [:]) { a, _ in a })
     }
     private func commit(_ path: String, _ fields: [String: String]) -> URLRequest {
         var r = URLRequest(url: URL(string: "https://firestore.googleapis.com/v1/\(Self.database):commit")!, timeoutInterval: 30)
@@ -119,10 +127,13 @@ final class Share: ObservableObject {
     }
 
     @MainActor func flush() async {
-        for e in waiting where isOn {
+        for e in waiting where isOn && asked {
             guard let status = try? await post(request(e)) else { return }
             // 4xx — база не прийняла, повторювати нема сенсу; решту спробуємо наступного разу.
-            if status == 200 || (400..<500).contains(status) && status != 429 { waiting = waiting.filter { $0 != e } }
+            if status == 200 || (400..<500).contains(status) && status != 429 {
+                waiting = waiting.filter { $0 != e }
+                if status == 200 { sent = sent.filter { !$0.hasPrefix(e.code + "|") } + [Self.mark(e)] }
+            }
         }
     }
 
@@ -142,12 +153,12 @@ final class Share: ObservableObject {
         guard let repo = info["ChekyRepo"] as? String, !repo.isEmpty, let key = info["ChekyUpdateKey"] as? String,
               let url = URL(string: "https://raw.githubusercontent.com/\(repo)/main/Shared/base.json") else { return }
         let copy = Learner.defaultURL.deletingLastPathComponent().appendingPathComponent("shared.json")
-        if let d = try? Data(contentsOf: copy), let e = open(d, publicKey: key) { learner().setShared(e.map { ($0.code, $0.name) }); done() }
+        if let d = try? Data(contentsOf: copy), let e = open(d, publicKey: key) { learner().setShared(e); done() }
         Task {
             guard let (d, _) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)),
                   let e = open(d, publicKey: key) else { return }
             try? d.write(to: copy, options: .atomic)
-            learner().setShared(e.map { ($0.code, $0.name) }); done()
+            learner().setShared(e); done()
         }
     }
 }

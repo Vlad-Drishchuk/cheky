@@ -1,16 +1,17 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{db}/documents {
-    // Один комп'ютер — один голос за назву компанії. Читати може лише власник проєкту через консоль.
+    // Один комп'ютер — один голос за назву компанії та її загальне призначення. Читати може лише власник проєкту через консоль.
     match /names/{id} {
       allow read, delete: if false;
       allow create, update: if id.matches('^[0-9]{8}_[0-9a-f]{32}$')
-        && request.resource.data.keys().hasOnly(['code', 'name', 'at'])
+        && request.resource.data.keys().hasOnly(['code', 'name', 'purpose', 'at'])
         && request.resource.data.keys().hasAll(['code', 'name', 'at'])
         && request.resource.data.code == id.split('_')[0]
         && request.resource.data.name is string
         && request.resource.data.name.size() <= 80
         && request.resource.data.name.matches('^(TOV|AT|PRAT|PAT|DP|PII|KP) [A-Za-z0-9 "&.,+()/-]{2,}$')
+        && request.resource.data.get('purpose', 'food') in ['food', 'gas', 'adblue', 'ticket', 'internet', 'mobile', 'utilities', 'delivery', 'supplies', 'gifts', 'equipment', 'clothes', 'medicine', 'repair car', 'insurance', 'rent']
         && request.resource.data.at == request.time;
     }
     // Лічильник користувачів: один запис на комп'ютер за місяць. Бачить його лише власник проєкту.

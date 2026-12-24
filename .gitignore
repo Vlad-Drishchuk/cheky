@@ -8,6 +8,7 @@
 !/Fonts/
 !/collect.sh
 !/look.sh
+!/dataset.sh
 !/stats.sh
 !/firebase.json
 !/firestore.rules
