@@ -386,6 +386,7 @@ final class Store: ObservableObject {
             return hit == nil && h.day == c.month && h.month == c.day && $0.dayFirst != nil
         }
         learner.learnShop(keys: r.keys, header: r.header, name: it.supplier, dayFirst: swapped.map { !$0.dayFirst! } ?? hit?.dayFirst, purpose: it.purpose)
+        learner.learnPurpose(kind: r.kind, keys: r.keys, text: it.purpose, edited: it.purposeEdited)
         if it.supplierEdited, !Share.isBank(it.scans.flatMap(\.rows)) { Share.shared.offer(keys: r.keys, name: it.supplier) }
         learner.learnDate(r.dateHits, truth: date)
         for p in it.parts where !p.cropEdited { learner.learnCrop(p.candidates, truth: p.quad) }

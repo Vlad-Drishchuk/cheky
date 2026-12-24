@@ -92,6 +92,7 @@ struct Reading {
     var amount = "" // «3869.57»
     var amountIsUncertain = false
     var purpose = ""
+    var kind = "" // здогад за товарами, до виправлень
     var verdict: Verdict?
 }
 
@@ -611,7 +612,8 @@ enum Parser {
             r.supplierIsLearned = true
         }
         r.supplier = r.candidates.first ?? ""
-        r.purpose = known?.purpose ?? ""
+        r.kind = Purpose.guess(rows)
+        r.purpose = learner.purpose(kind: r.kind, keys: r.keys, shop: known)
         r.verdict = verdict(rows, qr: qr)
         if let t = total(rows, qr: qr) { r.amount = t.amount; r.amountIsUncertain = t.uncertain }
         r.dateHits = dates(rows, qr: qr, dayFirst: known?.dayFirst, now: now)
@@ -909,7 +911,7 @@ enum Parser {
     private static let twins: [Character: Character] = [
         "A": "А", "B": "В", "C": "С", "E": "Е", "H": "Н", "I": "І", "K": "К", "M": "М", "O": "О", "P": "Р", "T": "Т", "X": "Х", "Y": "У",
     ]
-    private static func folded(_ s: String) -> String { String(s.uppercased().map { twins[$0] ?? $0 }) }
+    static func folded(_ s: String) -> String { String(s.uppercased().map { twins[$0] ?? $0 }) }
 
     private static let longLLC = #"ТОВАРИСТВО\s+З\s+\p{L}{7,11}\s+ВІДПО\p{L}+"#
     private static let legal = #"(?<!\p{L})(ТОВАРИСТВО|ПРИВАТНЕ\s+ПІДПРИЄМСТВО|ТЗОВ|ТОВ|ФОП|ПІІ|ПРАТ|ПАТ|АТ|ПП|ДП|КП|ФІЗИЧНА\s+ОСОБА)(?!\p{L})"#

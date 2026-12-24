@@ -8,6 +8,8 @@ import CoreGraphics
 final class Learner {
     struct Example: Codable { var x: [[Double]]; var best: Int }
     struct Shop: Codable { var keys: [String]; var header: [String]; var name: String; var dayFirst: Bool?; var purpose: String? }
+    /// Як ти назвав покупку: що вгадала програма, де куплено, що написано у звіті.
+    struct Wording: Codable { var kind: String; var key: String?; var text: String }
     struct State: Codable {
         var cropW = Learner.cropStart
         var dateW = Learner.dateStart
@@ -16,6 +18,7 @@ final class Learner {
         var margins: [[Double]] = []
         var shops: [Shop] = []
         var confirmed = 0
+        var wordings: [Wording]? // необов'язкове, щоб старий файл навчання читався
     }
     // Ознаки рамки: [сегментація, прямокутник, рамка по тексту, впевненість, частка тексту всередині, відносна площа]
     static let cropStart: [Double] = [1.6, 1.0, -1.0, 1.0, 4.0, 1.0]
@@ -170,6 +173,37 @@ final class Learner {
             }
             state.shops = Array((state.shops + [shop]).suffix(2000))
             save()
+        }
+    }
+
+    // MARK: Призначення
+
+    func purpose(kind: String, keys: [String], shop: Shop?) -> String {
+        locked {
+            let all = state.wordings ?? []
+            let here = all.filter { w in w.key.map { k in keys.contains { Self.sameKey($0, k) } } ?? false }
+            if let w = here.last(where: { $0.kind == kind }) { return w.text } // той самий магазин і така сама покупка
+            let mine = shop.map { s in state.shops.contains { $0.name == s.name && $0.keys == s.keys } } ?? false
+            if mine, let p = shop?.purpose, kind.isEmpty || here.isEmpty { return p }
+            // В інших магазинах — лише якщо ти стабільно називаєш таке по-своєму.
+            let recent = all.filter { $0.kind == kind && !kind.isEmpty && !$0.text.isEmpty }.suffix(5).map(\.text)
+            if let t = recent.last, recent.count >= 3, recent.filter({ $0 == t }).count * 2 > recent.count { return t }
+            return kind.isEmpty ? shop?.purpose ?? "" : kind
+        }
+    }
+
+    func learnPurpose(kind: String, keys: [String], text: String, edited: Bool) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard edited || !text.isEmpty, !(kind.isEmpty && keys.isEmpty) else { return }
+        locked { state.wordings = Array(((state.wordings ?? []) + [Wording(kind: kind, key: keys.first, text: text)]).suffix(1000)); save() }
+    }
+
+    /// Твої призначення, найчастіші спершу.
+    var purposes: [String] {
+        locked {
+            var n: [String: Int] = [:]
+            for t in (state.wordings ?? []).map(\.text) + state.shops.compactMap(\.purpose) where !t.isEmpty { n[t, default: 0] += 1 }
+            return n.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.prefix(12).map(\.key)
         }
     }
 

@@ -543,8 +543,7 @@ struct AskShare: View {
             ShareInfo()
             VStack(alignment: .leading, spacing: 12) {
                 ShareToggle().font(.ui(14, .semibold))
-                CountToggle().font(.ui(14, .semibold))
-                Text("Для підрахунку раз на день іде випадковий номер і версія програми. Без інтернету все чекає на цьому Mac. Обидві галочки можна змінити будь-коли в меню «Чеки».")
+                Text("Без інтернету все чекає на цьому Mac. Щоб знати, скільки людей користується програмою, вона раз на день надсилає випадковий номер і свою версію. Змінити це можна в меню «Чеки».")
                     .font(.ui(12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
                 Button("Продовжити", action: done).buttonStyle(Solid()).keyboardShortcut(.defaultAction)
             }.padding([.horizontal, .bottom], 18)
@@ -686,10 +685,13 @@ struct Details: View {
             }.foregroundStyle(Color.night).frame(maxWidth: .infinity, maxHeight: .infinity).card(.sky, 14)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) { label("Призначення"); copyIcon("purpose", item.purpose, "Копіювати призначення") }
+                HStack(alignment: .top, spacing: 6) {
                 TextField("", text: Binding(get: { item.purpose }, set: { v in
                     guard v != item.purpose else { return }
                     store.update(item.id) { $0.purpose = v; $0.purposeEdited = true; $0.savedURL = nil }
-                }), prompt: prompt("club supplies"), axis: .vertical).textFieldStyle(.plain).font(.ui(15, .semibold)).lineLimit(1...3)
+                }), prompt: prompt("club supplies"), axis: .vertical).textFieldStyle(.plain).font(.ui(15, .semibold)).lineLimit(1...3).frame(maxWidth: .infinity, alignment: .leading)
+                purposes
+                }
                 Spacer(minLength: 0)
             }.foregroundStyle(Color.night).frame(maxWidth: .infinity, maxHeight: .infinity).card(.pink, 14)
         }.fixedSize(horizontal: false, vertical: true)
@@ -714,6 +716,16 @@ struct Details: View {
                 Button("Зберегти лише цей") { store.save([item]) }.buttonStyle(.plain).font(.ui(13, .medium)).foregroundStyle(Color.carbon).disabled(item.date == nil || item.scans.isEmpty)
             }
         }.padding(.horizontal, 6).padding(.top, 8)
+    }
+    /// Чого з чека не видно (зустріч, клуб, табір), можна вибрати: спершу твої призначення, далі звичні для звіту.
+    private var purposes: some View {
+        let mine = store.learner.purposes, all = mine + Purpose.common.filter { !mine.contains($0) }
+        return Menu {
+            ForEach(all, id: \.self) { t in
+                Button(t) { store.update(item.id) { $0.purpose = t; $0.purposeEdited = true; $0.savedURL = nil } }
+            }
+        } label: { Image(systemName: "chevron.up.chevron.down") }
+            .menuStyle(.button).buttonStyle(Round()).menuIndicator(.hidden).fixedSize().help("Вибрати призначення").accessibilityLabel("Вибрати призначення")
     }
     private func copyIcon(_ what: String, _ text: String, _ help: String) -> some View {
         Button { store.copy(text, as: what) } label: { Image(systemName: store.copied == what ? "checkmark" : "doc.on.doc") }

@@ -134,6 +134,27 @@ do {
     l.learnShop(keys: ["11111111"], header: [], name: "A", dayFirst: nil)
     check("remembers purpose", Parser.parse(["ЄДРПОУ 11111111"], learner: l, now: now).purpose, "Club room rent")
 }
+do {
+    let l = Learner(url: nil), food = ["Кава 50,00 А", "Круасан 60,00 А"]
+    func p(_ rows: [String]) -> String { Parser.parse(rows, learner: l, now: now).purpose }
+    check("purpose: goods", [p(food), p(["Бензин А95-Євро5 1999,57", "Кава"]), p(["Футболка 300,00", "Шкарпетки 50,00"]), p(["АЗК з магазином та кафе", "Напій Кола 90,00"]), p(["Інтернет магазин", "Знижка"])].joined(separator: "|"), "food|gas|clothes|food|")
+    check("purpose: mixed", p(["Фарба гуаш", "Зошит", "Зефір"]), "supplies, food")
+    let a = ["ЄДРПОУ 11111111"], b = ["ЄДРПОУ 22222222"]
+    l.learnPurpose(kind: "food", keys: ["11111111"], text: "small group", edited: true)
+    check("purpose: same shop, same goods", p(a + food), "small group")
+    check("purpose: same shop, other goods", p(a + ["Фарба гуаш"]), "supplies")
+    check("purpose: one wording does not spread", p(b + food), "food")
+    for k in ["33333333", "44444444"] { l.learnPurpose(kind: "food", keys: [k], text: "small group", edited: true) }
+    check("purpose: steady wording spreads", p(b + food), "small group")
+    check("purpose: often used", l.purposes.joined(separator: ","), "small group")
+    l.learnPurpose(kind: "food", keys: ["11111111"], text: "", edited: true)
+    check("purpose: cleared stays empty", p(a + food), "")
+    // Файл навчання з версій до 1.8 не має губитися.
+    let old = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("old-learning.json")
+    var j = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(Learner.State())) as! [String: Any]
+    j["wordings"] = nil; j["confirmed"] = 7; try! JSONSerialization.data(withJSONObject: j).write(to: old)
+    check("old learning file is kept", "\(Learner(url: old).summary.receipts)", "7")
+}
 check("file title", Naming.title(now, "Rent: A/B\n"), "12/23/26 Rent- A/B")
 check("file title without supplier", Naming.title(now, ""), "12/23/26")
 check("keys skip goods, bank, phone", Parser.keys(["ТОВ \"Б\"", "ЄДРПОУ 44222116", "Код: 14282829", "КОД УКТЗЕД 2710124501", "тел 380636878069", "ФН 3001262052"], qr: []).joined(separator: ","), "44222116,3001262052")
