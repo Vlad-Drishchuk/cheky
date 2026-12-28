@@ -3,7 +3,8 @@ import Foundation
 import Network
 
 /// Спільне навчання. Вимкнене, доки людина сама не поставить галочку.
-/// Надсилається лише код ЄДРПОУ компанії, її назва і загальне призначення зі списку Purpose.shareable; ФОП, імена, суми, дати, банківські квитанції і самі чеки — ніколи.
+/// Дві окремі галочки: «загальна база» надсилає код ЄДРПОУ компанії, її назву і загальне призначення зі списку Purpose.shareable;
+/// «модель» — лише числові ознаки дат і рамок. ФОП, імена, суми, самі дати, текст, банківські квитанції і самі чеки — ніколи.
 final class Share: ObservableObject {
     struct Entry: Codable, Equatable { var code: String; var name: String; var purpose: String? }
 
@@ -15,23 +16,34 @@ final class Share: ObservableObject {
         let (_, answer) = try await URLSession.shared.data(for: r)
         return (answer as? HTTPURLResponse)?.statusCode ?? 0
     }
-    init(defaults: UserDefaults) { self.defaults = defaults; isOn = defaults.bool(forKey: "share"); isCounted = defaults.object(forKey: "counted") as? Bool ?? true }
+    init(defaults: UserDefaults) { self.defaults = defaults; isOn = defaults.bool(forKey: "share"); isTeaching = defaults.bool(forKey: "shareLearn"); isCounted = defaults.object(forKey: "counted") as? Bool ?? true }
 
     @Published var isOn: Bool {
         didSet { defaults.set(isOn, forKey: "share"); if !isOn { waiting = [] } }
+    }
+    /// Допомагати вчити модель. Окрема згода, бо числа беруться з власних чеків людини.
+    @Published var isTeaching: Bool {
+        didSet { defaults.set(isTeaching, forKey: "shareLearn"); if !isTeaching { lessons = [] } }
     }
     /// Лічильник користувачів: раз на день випадковий номер цього місяця і версія програми. До відповіді у вікні нічого не йде.
     @Published var isCounted: Bool { didSet { defaults.set(isCounted, forKey: "counted") } }
     /// Чи людина вже відповіла про спільну базу. Питаємо один раз, перед першими фото.
     var asked: Bool {
-        // «2»: до 1.9 обіцяли не надсилати призначення, тож тих, хто вже відповів, питаємо ще раз.
-        get { defaults.bool(forKey: "shareAsked2") }
-        set { defaults.set(newValue, forKey: "shareAsked2") }
+        // «3»: з 1.11 є окрема галочка про модель, тож тих, хто вже відповів, питаємо ще раз. Їхні галочки лишаються, як були.
+        get { defaults.bool(forKey: "shareAsked3") }
+        set { defaults.set(newValue, forKey: "shareAsked3") }
     }
     /// Ще не надіслане. Лежить на диску, тож переживає і відсутність інтернету, і закриття програми.
     private(set) var waiting: [Entry] {
         get { defaults.data(forKey: "shareWaiting").flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? [] }
         set { objectWillChange.send(); defaults.set(try? JSONEncoder().encode(newValue), forKey: "shareWaiting") }
+    }
+
+    /// Приклад для моделі: по шість чисел на кожну знайдену дату чи рамку і номер правильної.
+    struct Lesson: Codable, Equatable { var id: String; var x: String; var best: String }
+    private(set) var lessons: [Lesson] {
+        get { defaults.data(forKey: "lessonsWaiting").flatMap { try? JSONDecoder().decode([Lesson].self, from: $0) } ?? [] }
+        set { objectWillChange.send(); defaults.set(try? JSONEncoder().encode(newValue), forKey: "lessonsWaiting") }
     }
 
     // MARK: Що можна надсилати
@@ -70,7 +82,34 @@ final class Share: ObservableObject {
         rows.contains { $0.range(of: #"^\s*(отримувач|одержувач|платник|відправник)|квитанці|платіжн\p{L}* (інструкц|доручен)|призначення платежу|UA\d{2} ?\d{4}"#, options: [.regularExpression, .caseInsensitive]) != nil }
     }
 
+    /// «1,0,0.25,…;0,1,…»: лише числа від 0 до 1.99, заокруглені до сотих. Те саме правило стоїть у firestore.rules.
+    static func numbers(_ x: [[Double]]) -> String? {
+        guard (2...12).contains(x.count), x.allSatisfy({ $0.count == 6 && $0.allSatisfy(\.isFinite) }) else { return nil }
+        return x.map { row in
+            row.map { v -> String in
+                let n = Int((max(0, min(1.99, v)) * 100).rounded())
+                return n % 100 == 0 ? "\(n / 100)" : "\(n / 100)." + (n % 100 < 10 ? "0" : "") + "\(n % 100)"
+            }.joined(separator: ",")
+        }.joined(separator: ";")
+    }
+
     // MARK: Надсилання
+
+    enum Kind: String { case date, crop }
+    /// Не більше 50 прикладів кожного виду з одного комп'ютера за місяць: далі новий замінює найстаріший.
+    static let slots = 50
+    func teach(_ kind: Kind, _ e: Learner.Example?, now: Date = Date()) {
+        guard isTeaching, asked, let e, e.x.indices.contains(e.best), let x = Self.numbers(e.x) else { return }
+        let month = String(Self.day(now).prefix(7)), key = "lessonNumber-" + kind.rawValue, n = defaults.integer(forKey: key)
+        defaults.set((n + 1) % Self.slots, forKey: key)
+        let id = "\(kind.rawValue)_\(month)_\(voter("learn" + month))_\(n)"
+        lessons = Array((lessons.filter { $0.id != id } + [Lesson(id: id, x: x, best: "\(e.best)")]).suffix(2 * Self.slots))
+        Task { await flush() }
+    }
+    private static func day(_ d: Date) -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.calendar = Calendar(identifier: .gregorian); f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: d)
+    }
 
     func offer(keys: [String], name: String, purpose: String = "") {
         guard isOn, asked, let e = Self.entry(keys: keys, name: name, purpose: purpose) else { return }
@@ -108,8 +147,7 @@ final class Share: ObservableObject {
 
     /// Щомісяця номер інший, тож місяці між собою не пов'язати. Рахує людей, а не те, що вони роблять.
     @MainActor func count(now: Date = Date()) async {
-        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.calendar = Calendar(identifier: .gregorian); f.dateFormat = "yyyy-MM-dd"
-        let day = f.string(from: now), month = String(day.prefix(7))
+        let day = Self.day(now), month = String(day.prefix(7))
         guard asked, isCounted, defaults.string(forKey: "countedDay") != day else { return }
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
         if (try? await post(commit("seen/\(month)_\(voter(month))", ["month": month, "version": version]))) == 200 { defaults.set(day, forKey: "countedDay") }
@@ -126,7 +164,15 @@ final class Share: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in Task { await self.flush(); await self.count() } }
     }
 
+    private var flushing = false
+    /// Одночасно працює лише одне надсилання: інакше кожен збережений чек надсилав би всю чергу заново.
     @MainActor func flush() async {
+        guard !flushing else { return again = true }
+        flushing = true; defer { flushing = false }
+        repeat { again = false; await send() } while again
+    }
+    private var again = false
+    @MainActor private func send() async {
         for e in waiting where isOn && asked {
             guard let status = try? await post(request(e)) else { return }
             // 4xx — база не прийняла, повторювати нема сенсу; решту спробуємо наступного разу.
@@ -135,30 +181,49 @@ final class Share: ObservableObject {
                 if status == 200 { sent = sent.filter { !$0.hasPrefix(e.code + "|") } + [Self.mark(e)] }
             }
         }
+        for l in lessons where isTeaching && asked {
+            guard let status = try? await post(commit("lessons/\(l.id)", ["x": l.x, "best": l.best])) else { return }
+            if status == 200 || (400..<500).contains(status) && status != 429 { lessons = lessons.filter { $0 != l } }
+        }
     }
 
     // MARK: Спільна база з GitHub
 
     /// Файл підписаний тим самим ключем, що й оновлення.
     static func open(_ file: Data, publicKey: String) -> [Entry]? {
+        payload(file, publicKey: publicKey).flatMap { try? JSONDecoder().decode([Entry].self, from: $0) }
+    }
+    static func openModel(_ file: Data, publicKey: String) -> Learner.Model? {
+        guard let m = payload(file, publicKey: publicKey).flatMap({ try? JSONDecoder().decode(Learner.Model.self, from: $0) }), m.isSane else { return nil }
+        return m
+    }
+    private static func payload(_ file: Data, publicKey: String) -> Data? {
         struct Signed: Decodable { var payload: Data; var sig: Data }
         guard let s = try? JSONDecoder().decode(Signed.self, from: file), let raw = Data(base64Encoded: publicKey),
               let key = try? Curve25519.Signing.PublicKey(rawRepresentation: raw), key.isValidSignature(s.sig, for: s.payload) else { return nil }
-        return try? JSONDecoder().decode([Entry].self, from: s.payload)
+        return s.payload
     }
 
     /// Спершу збережена копія, потім свіжа. Без інтернету лишається копія.
     @MainActor static func load(into learner: @escaping () -> Learner, done: @escaping () -> Void) {
         let info = Bundle.main.infoDictionary ?? [:]
         guard let repo = info["ChekyRepo"] as? String, !repo.isEmpty, let key = info["ChekyUpdateKey"] as? String,
-              let url = URL(string: "https://raw.githubusercontent.com/\(repo)/main/Shared/base.json") else { return }
-        let copy = Learner.defaultURL.deletingLastPathComponent().appendingPathComponent("shared.json")
-        if let d = try? Data(contentsOf: copy), let e = open(d, publicKey: key) { learner().setShared(e); done() }
-        Task {
-            guard let (d, _) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)),
-                  let e = open(d, publicKey: key) else { return }
-            try? d.write(to: copy, options: .atomic)
-            learner().setShared(e); done()
+              let root = URL(string: "https://raw.githubusercontent.com/\(repo)/main/Shared/") else { return }
+        let dir = Learner.defaultURL.deletingLastPathComponent()
+        // Кожен файл: з GitHub → копія на диску → що з ним зробити. Файл без правильного підпису пропускаємо.
+        let files: [(remote: String, copy: String, use: (Data) -> Bool)] = [
+            ("base.json", "shared.json", { d in open(d, publicKey: key).map { learner().setShared($0) } != nil }),
+            ("model.json", "model.json", { d in openModel(d, publicKey: key).map { learner().setModel($0) } != nil }),
+        ]
+        for f in files {
+            let copy = dir.appendingPathComponent(f.copy), url = root.appendingPathComponent(f.remote)
+            if let d = try? Data(contentsOf: copy), f.use(d) { done() }
+            Task { @MainActor in
+                guard let (d, _) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)),
+                      f.use(d) else { return }
+                try? d.write(to: copy, options: .atomic)
+                done()
+            }
         }
     }
 }

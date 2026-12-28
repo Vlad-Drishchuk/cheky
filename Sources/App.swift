@@ -151,7 +151,7 @@ struct ChekyApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1300, height: 820)
         .commands {
-            CommandGroup(after: .appInfo) { Button("Перевірити оновлення…") { Updates.shared.check(quiet: false) }; ShareToggle(); CountToggle() }
+            CommandGroup(after: .appInfo) { Button("Перевірити оновлення…") { Updates.shared.check(quiet: false) }; ShareToggle(); TeachToggle(); CountToggle() }
             CommandGroup(replacing: .newItem) {
                 Button("Додати фото…") { store.openPanel() }.keyboardShortcut("o")
             }
@@ -614,7 +614,8 @@ struct Memory: View {
             Text("Уже знає компаній: \(store.builtIn.shops)." + (l.receipts == 0
                  ? " Далі вчиться на твоїх чеках." : " Від тебе вивчив чеків: \(l.receipts), магазинів: \(l.shops), обрізок: \(l.crops)."))
                 .font(.ui(12)).foregroundStyle(Color.one(0xA3A0AD)).fixedSize(horizontal: false, vertical: true)
-            ShareToggle().toggleStyle(.switch).controlSize(.mini).environment(\.colorScheme, .dark).font(.ui(12, .medium)).tint(.pink).padding(.top, 8)
+            VStack(alignment: .leading, spacing: 6) { ShareToggle(wide: true); TeachToggle(wide: true) }
+                .toggleStyle(.switch).controlSize(.mini).environment(\.colorScheme, .dark).font(.ui(12, .medium)).tint(.pink).padding(.top, 8)
             ShareWaiting()
             Button("Що саме надсилається") { explain = true }.buttonStyle(.plain).font(.ui(12, .medium)).foregroundStyle(Color.pink)
                 .popover(isPresented: $explain) { ShareInfo().foregroundStyle(Color.ink) }
@@ -624,30 +625,38 @@ struct Memory: View {
 }
 
 struct ShareToggle: View {
+    var wide = false // підпис на всю ширину, щоб перемикачі стояли рівно
     @ObservedObject var share = Share.shared
-    var body: some View { Toggle("Допомагати вчити загальну базу", isOn: $share.isOn) }
+    var body: some View { Toggle(isOn: $share.isOn) { Text("Допомагати вчити загальну базу").frame(maxWidth: wide ? .infinity : nil, alignment: .leading) } }
 }
 
-/// Скільки назв ще лежить на цьому Mac.
+struct TeachToggle: View {
+    var wide = false // підпис на всю ширину, щоб перемикачі стояли рівно
+    @ObservedObject var share = Share.shared
+    var body: some View { Toggle(isOn: $share.isTeaching) { Text("Допомагати вчити модель").frame(maxWidth: wide ? .infinity : nil, alignment: .leading) } }
+}
+
+/// Скільки назв і прикладів ще лежить на цьому Mac.
 struct ShareWaiting: View {
     @ObservedObject var share = Share.shared
     var body: some View {
-        if !share.waiting.isEmpty {
-            Text("Чекає на відправку: \(share.waiting.count). Надішлеться, коли буде інтернет.")
+        let n = share.waiting.count + share.lessons.count
+        if n > 0 {
+            Text("Чекає на відправку: \(n). Надішлеться, коли буде інтернет.")
                 .font(.ui(12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
 
-/// Запитання перед першими фото. Галочка порожня, доки людина сама її не поставить.
+/// Запитання перед першими фото. Нові галочки порожні, доки людина сама їх не поставить.
 struct AskShare: View {
     var done: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Допоможете вчити\nзагальну базу?").font(.wide(22, .bold)).fixedSize().padding([.horizontal, .top], 18)
+            Text("Допоможете вчити\nпрограму?").font(.wide(22, .bold)).fixedSize().padding([.horizontal, .top], 18)
             ShareInfo()
             VStack(alignment: .leading, spacing: 12) {
-                ShareToggle().font(.ui(14, .semibold))
+                VStack(alignment: .leading, spacing: 8) { ShareToggle(); TeachToggle() }.font(.ui(14, .semibold))
                 Text("Без інтернету все чекає на цьому Mac. Щоб знати, скільки людей користується програмою, вона раз на день надсилає випадковий номер і свою версію. Змінити це можна в меню «Чеки».")
                     .font(.ui(12)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
                 Button("Продовжити", action: done).buttonStyle(Solid()).keyboardShortcut(.defaultAction)
@@ -714,10 +723,11 @@ struct ShareInfo: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Лише знання, без чеків").font(.wide(15))
-            Text("Коли ви зберігаєте чек від компанії, програма надсилає (і один раз про вже збережені):")
+            Text("**Загальна база.** Коли ви зберігаєте чек від компанії, програма надсилає (і один раз про вже збережені):")
             Text("42435174\nTOV \"Avantazh-7\"\ngas").font(.ui(13, .semibold).monospacedDigit()).foregroundStyle(Color.night).frame(maxWidth: .infinity, alignment: .leading).card(.sky, 12)
             Text("і випадковий номер, щоб один комп'ютер мав один голос. Як і будь-який сайт, сервер Google бачить IP-адресу.")
-            Text("Ніколи не надсилаються фото, PDF, суми, дати, призначення своїми словами, картки, банківські квитанції, імена та ФОП.")
+            Text("**Модель.** Коли ви зберігаєте чек, програма надсилає лише числа про знайдені дати й рамки: яка з них правильна і, наприклад, чи поруч стоїть час. Самої дати й тексту там немає. Випадковий номер щомісяця інший.")
+            Text("Ніколи не надсилаються фото, PDF, текст чека, суми, самі дати, призначення своїми словами, картки, банківські квитанції, імена та ФОП.")
             Text("Перевірені знання програма кожного завантажує у фоні під час запуску.").foregroundStyle(Color.soft)
         }
         .font(.ui(13)).fixedSize(horizontal: false, vertical: true).padding(18).frame(minWidth: 320, idealWidth: 320, maxWidth: 356)

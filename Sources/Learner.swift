@@ -33,6 +33,19 @@ final class Learner {
         var margins: [[Double]] = []
     }
     private var base = Base()
+    /// Спільна модель: лише ваги, навчені на числових прикладах тих, хто погодився. Від них починає твоє власне навчання.
+    struct Model: Codable, Equatable {
+        var crop: [Double]?
+        var date: [Double]?
+        var isSane: Bool { [crop, date].compactMap { $0 }.allSatisfy { $0.count == 6 && $0.allSatisfy { $0.isFinite && abs($0) < 100 } } }
+    }
+    private var model = Model()
+    func setModel(_ m: Model) {
+        guard m.isSane else { return }
+        locked { model = m; refitCrop(); refitDate() }
+    }
+    private func refitCrop() { state.cropW = Self.fit(model.crop ?? Self.cropStart, base.cropExamples + state.cropExamples) }
+    private func refitDate() { state.dateW = Self.fit(model.date ?? Self.dateStart, base.dateExamples + state.dateExamples) }
     /// Компанії, які підтвердили інші користувачі. Важливіші за вбудовані, але не за твої.
     private var common: [Shop] = []
     func setShared(_ list: [Share.Entry]) {
@@ -53,8 +66,7 @@ final class Learner {
         self.url = url
         if let url, let d = try? Data(contentsOf: url), let s = try? JSONDecoder().decode(State.self, from: d) { state = s }
         if let seed, let d = try? Data(contentsOf: seed), let b = try? JSONDecoder().decode(Base.self, from: d) { base = b }
-        state.cropW = Self.fit(Self.cropStart, base.cropExamples + state.cropExamples)
-        state.dateW = Self.fit(Self.dateStart, base.dateExamples + state.dateExamples)
+        refitCrop(); refitDate()
     }
     static var defaultURL: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Cheky")
@@ -74,10 +86,10 @@ final class Learner {
     // MARK: Лінійна модель вибору (softmax), донавчається на всіх збережених прикладах
 
     private static func dot(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).reduce(0) { $0 + $1.0 * $1.1 } }
-    private static func pick(_ x: [[Double]], _ w: [Double]) -> Int {
+    static func pick(_ x: [[Double]], _ w: [Double]) -> Int {
         x.indices.max { dot(x[$0], w) < dot(x[$1], w) } ?? 0
     }
-    private static func fit(_ start: [Double], _ data: [Example]) -> [Double] {
+    static func fit(_ start: [Double], _ data: [Example]) -> [Double] {
         var w = start
         for _ in 0..<200 {
             var g = zip(start, w).map { ($0 - $1) * 0.02 } // тримаємось початкових ваг, поки прикладів мало
@@ -116,7 +128,7 @@ final class Learner {
             let best = overlaps.indices.max { overlaps[$0] < overlaps[$1] }!
             guard overlaps[best] > 0.5 else { return }
             state.cropExamples = Array((state.cropExamples + [Example(x: c.map(\.features), best: best)]).suffix(300))
-            state.cropW = Self.fit(Self.cropStart, base.cropExamples + state.cropExamples)
+            refitCrop()
             if overlaps[best] > 0.8 { state.margins = Array((state.margins + [c[best].quad.margins(to: truth)]).suffix(60)) }
             save()
         }
@@ -130,9 +142,26 @@ final class Learner {
         guard hits.count > 1, let best = hits.firstIndex(where: { Parser.calendar.isDate($0.date, inSameDayAs: truth) }) else { return }
         locked {
             state.dateExamples = Array((state.dateExamples + [Example(x: hits.map(\.features), best: best)]).suffix(300))
-            state.dateW = Self.fit(Self.dateStart, base.dateExamples + state.dateExamples)
+            refitDate()
             save()
         }
+    }
+
+    // MARK: Приклади для спільної моделі — лише числа
+
+    /// Рамки того самого чека: ознаки кожної і яка найближча до правильної.
+    static func cropExample(_ c: [Candidate], truth: Quad) -> Example? {
+        let overlaps = c.map { $0.quad.overlap(truth) }
+        guard c.count > 1, let best = overlaps.indices.max(by: { overlaps[$0] < overlaps[$1] }), overlaps[best] > 0.5 else { return nil }
+        return Example(x: c.map(\.features), best: best)
+    }
+    /// Правильна дата серед інших днів на чеку. Самих дат у прикладі немає; повтори правильної дати пропускаємо.
+    static func dateExample(_ hits: [DateHit], truth: Date) -> Example? {
+        func right(_ h: DateHit) -> Bool { Parser.calendar.isDate(h.date, inSameDayAs: truth) }
+        guard let at = hits.firstIndex(where: right) else { return nil }
+        let kept = hits.indices.filter { $0 == at || !right(hits[$0]) }
+        guard kept.count > 1, let best = kept.firstIndex(of: at) else { return nil }
+        return Example(x: kept.map { hits[$0].features }, best: best)
     }
 
     // MARK: Постачальник

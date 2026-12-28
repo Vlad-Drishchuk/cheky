@@ -9,6 +9,7 @@
 !/collect.sh
 !/look.sh
 !/dataset.sh
+!/learn.sh
 !/stats.sh
 !/firebase.json
 !/firestore.rules

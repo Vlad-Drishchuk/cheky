@@ -31,6 +31,9 @@ for code, names in sorted(votes.items()):
     clear = not rest or rest[0][1] < n
     p = uses[code].most_common()
     purpose = p[0][0] if p and (len(p) == 1 or p[1][1] < p[0][1]) else None
+    # Призначення, як і назва, має збігтися в 3+ комп'ютерів (або власник сам назвав код). Інакше лишається те, що вже в базі.
+    if purpose and p[0][1] < 3 and code not in chosen: purpose = None
+    purpose = purpose or base.get(code, {}).get("purpose")
     new = {"code": code, "name": name, **({"purpose": purpose} if purpose else {})}
     state = "у базі" if base.get(code) == new else "готова" if n >= 3 and clear else "чекає на перевірку"
     print(f"{code}  {name}  голосів: {n}  призначення: {", ".join(f"{a} ({b})" for a, b in p) or "-"}  {state}" + "".join(f"\n          інша назва: {a} ({b})" for a, b in rest))

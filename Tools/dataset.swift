@@ -33,6 +33,9 @@ struct Entry: Codable {
         let a = CommandLine.arguments, root = URL(fileURLWithPath: a.last!)
         let photos = root.appendingPathComponent("фото"), notes = root.appendingPathComponent("підписи"), crops = root.appendingPathComponent("обрізані")
         let learner = Learner(url: nil, seed: URL(fileURLWithPath: "Sources/seed.json")) // без твого навчання, щоб перевірка була чесна
+        // Якщо поруч лежить підготовлена спільна модель, перевіряємо вже з нею.
+        if let f = try? Data(contentsOf: URL(fileURLWithPath: "Shared/model.json")), let key = try? String(contentsOfFile: "UPDATE_KEY.pub", encoding: .utf8),
+           let m = Share.openModel(f, publicKey: key.trimmingCharacters(in: .whitespacesAndNewlines)) { learner.setModel(m); print("разом зі спільною моделлю") }
         if a[1] == "check" { return check(photos, notes, learner) }
         for d in [photos, notes, crops] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
         var seen = Set(try fm.contentsOfDirectory(atPath: notes.path).map { String($0.prefix(12)) }), added = 0

@@ -28,7 +28,7 @@ import SwiftUI
         await shot("a-empty", dark: true)
         store.folder = pdfs
         // Перші фото чекають, доки людина відповість про спільну базу.
-        for k in ["share", "shareAsked2", "shareWaiting"] { UserDefaults.standard.removeObject(forKey: k) }
+        for k in ["share", "shareLearn", "shareAsked3", "shareWaiting", "lessonsWaiting"] { UserDefaults.standard.removeObject(forKey: k) }
         store.add(Array(files.prefix(2))); store.add(Array(files.dropFirst(2)))
         print("до відповіді: питає", store.asking, "чеків", store.items.count)
         for (n, dark) in [("g-ask", false)] {
@@ -114,7 +114,7 @@ import SwiftUI
         await shot("h-cleared")
         print("після очищення: чеків", store.items.count, "| у запасі", Session(dir: store.session.dir).load(store.learner).count,
               "| PDF", kept, "→", (try? FileManager.default.subpathsOfDirectory(atPath: pdfs.path).filter { $0.hasSuffix(".pdf") }.count) ?? 0, "| оригінали на місці:", files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
-        for k in ["folder", "byMonth", "sub", "share", "shareAsked2", "shareWaiting", "counted", "countedDay"] { UserDefaults.standard.removeObject(forKey: k) }
+        for k in ["folder", "byMonth", "sub", "share", "shareLearn", "shareAsked3", "shareWaiting", "lessonsWaiting", "counted", "countedDay"] { UserDefaults.standard.removeObject(forKey: k) }
         exit(0)
     }
 }

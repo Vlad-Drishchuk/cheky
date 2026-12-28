@@ -274,7 +274,8 @@ check("shared base: old file without purposes", "\((try? JSONDecoder().decode([S
 check("shared beats built-in", both3.recall(keys: ["407201926538"], header: [])?.name ?? "-", "TOV \"Shared\"")
 both3.learnShop(keys: ["407201926538"], header: [], name: "Mine", dayFirst: nil)
 check("mine beats shared", both3.recall(keys: ["407201926538"], header: [])?.name ?? "-", "Mine")
-let box = UserDefaults(suiteName: "cheky-share-test")!; box.removePersistentDomain(forName: "cheky-share-test")
+let boxName = "cheky-share-test-\(getpid())" // свої в кожного запуску, щоб два прогони не заважали один одному
+let box = UserDefaults(suiteName: boxName)!; box.removePersistentDomain(forName: boxName)
 let sharing = Share(defaults: box); var bodies: [String] = [], answer = 503
 sharing.post = { r in bodies.append(String(decoding: r.httpBody!, as: UTF8.self)); return answer }
 sharing.offer(keys: ["42435174"], name: "TOV \"Avantazh-7\"")
@@ -296,9 +297,48 @@ check("count: once a day", "\(bodies.count - sentBefore) \(dec.contains("2026-12
 await sharing.count(now: Naming.parse("11/05/2026")!)
 func number(_ s: String) -> String { Parser.groups("_([0-9a-f]{32})", s).first?[1] ?? "-" }
 check("count: months are not linked", number(dec) != number(bodies.last!) && number(dec).count == 32 ? "different" : "same", "different")
+
+// Модель: окрема галочка і самі лише числа
+let twoDates = Parser.dates(["Замовлення 01.12.2026 10:00", "Відвантажено 04.12.2026", "Дата 01.12.2026"], now: now)
+let lesson = Learner.dateExample(twoDates, truth: Naming.parse("12/01/2026")!)
+check("lesson: other days only", "\(lesson?.x.count ?? -1) \(lesson?.best ?? -1)", "2 0")
+check("lesson: one day teaches nothing", "\(Learner.dateExample(twoDates.filter { Parser.calendar.component(.day, from: $0.date) == 1 }, truth: Naming.parse("12/01/2026")!) == nil)", "true")
+check("lesson: numbers", Share.numbers([[1, 0, 0.123, 0.5, 1.2, 7], [0, 0, 0, 0, 0.999, -1]]) ?? "-", "1,0,0.12,0.50,1.20,1.99;0,0,0,0,1,0")
+check("lesson: broken numbers", "\(Share.numbers([[1, 0, .nan, 0, 0, 0], [0, 0, 0, 0, 0, 0]]) ?? "-") \(Share.numbers([[1, 0, 0, 0, 0, 0]]) ?? "-")", "- -")
+let silent = bodies.count
+sharing.teach(.date, lesson, now: now); await sharing.flush()
+check("lesson: needs its own consent", "\(sharing.isOn) \(sharing.isTeaching) \(sharing.lessons.count) \(bodies.count - silent)", "true false 0 0")
+sharing.isTeaching = true; answer = 503
+sharing.teach(.date, lesson, now: now); await sharing.flush(); check("lesson: kept while offline", "\(sharing.lessons.count)", "1")
+answer = 200; await sharing.flush()
+let taught = bodies.last!
+check("lesson: sent", "\(sharing.lessons.count) \(taught.contains("date_"))", "0 true")
+check("lesson: no date inside", lesson.flatMap { Share.numbers($0.x) }.map { $0.contains("2026") || $0.contains("12") ? "date" : "numbers" } ?? "-", "numbers")
+check("lesson: month in the number", "\(taught.contains("lessons/date_2026-12_") || taught.contains("lessons\\/date_2026-12_"))", "true")
+// Багато чеків одразу: кожен приклад іде один раз, а не вся черга на кожен чек.
+let calm = sharing.post, burst = bodies.count
+sharing.post = { r in try await Task.sleep(nanoseconds: 2_000_000); return try await calm(r) }
+for _ in 0..<60 { sharing.teach(.date, lesson, now: now) }
+check("lesson: at most 50 a month", "\(sharing.lessons.count)", "50")
+for _ in 0..<500 where !sharing.lessons.isEmpty { try! await Task.sleep(nanoseconds: 10_000_000) }
+try! await Task.sleep(nanoseconds: 100_000_000)
+check("lesson: each sent once", "\(sharing.lessons.count) \(bodies.count - burst)", "0 50")
+sharing.post = calm
+answer = 503; sharing.teach(.date, lesson, now: now); sharing.isTeaching = false
+check("lesson: turned off, nothing left", "\(sharing.lessons.count)", "0")
+answer = 200
+
+func signed(_ m: Learner.Model) -> Data { let b = try! JSONEncoder().encode(m); return try! JSONSerialization.data(withJSONObject: ["payload": b.base64EncodedString(), "sig": signer.signature(for: b).base64EncodedString()]) }
+let signerKey = signer.publicKey.rawRepresentation.base64EncodedString(), good = Learner.Model(crop: nil, date: [1, -3, 3, -9, 0.2, 10])
+check("model: signature ok", "\(Share.openModel(signed(good), publicKey: signerKey) == good)", "true")
+check("model: other key refused", "\(Share.openModel(signed(good), publicKey: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString()) == nil)", "true")
+check("model: broken weights refused", "\(Share.openModel(signed(.init(crop: [1, 2], date: nil)), publicKey: signerKey) == nil)", "true")
+let modest = Learner(url: nil), pair: [[Double]] = [[1, 1, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0]], firstPick = modest.pickDate(pair)
+modest.setModel(good); check("model: changes the choice", "\(firstPick)>\(modest.pickDate(pair))", "0>1")
+
 sharing.isCounted = false; let quiet = bodies.count; await sharing.count(now: Naming.parse("11/06/2026")!)
 check("count: can be turned off", "\(bodies.count - quiet)", "0")
-box.removePersistentDomain(forName: "cheky-share-test")
+box.removePersistentDomain(forName: boxName)
 
 // Складні фото: загублені цифри, пробіли замість крапок, слово «СУМА» з помилкою
 let worn = Learner(url: nil, seed: URL(fileURLWithPath: "Sources/seed.json"))
@@ -366,7 +406,7 @@ check("every month reads itself", Months.names.map { m($0 + " 27") }.joined(), M
 do {
     let fm = FileManager.default, root = out.appendingPathComponent("months-\(UUID().uuidString)")
     for d in ["Iheltym 26", "Листопад 26", "Інше"] { try! fm.createDirectory(at: root.appendingPathComponent(d), withIntermediateDirectories: true) }
-    func to(_ d: String, _ chosen: String) -> String { Months.folder(for: Naming.parse(d)!, chosen: chosen.isEmpty ? root : root.appendingPathComponent(chosen)).path.replacingOccurrences(of: root.path + "/", with: "") }
+    func to(_ d: String, _ chosen: String) -> String { Months.folder(for: Naming.parse(d)!, chosen: chosen.isEmpty ? root : root.appendingPathComponent(chosen)).path.components(separatedBy: root.lastPathComponent + "/").last! } // /tmp на macOS — це /private/tmp
     check("month: goes to the right folder", [to("12/23/26", "Iheltym 26"), to("11/02/26", "Iheltym 26"), to("01/05/27", "Iheltym 26"), to("12/23/26", ""), to("01/05/27", "Інше")].joined(separator: "|"), "Iheltym 26|Листопад 26|Січень 27|Iheltym 26|Інше/Січень 27")
 
     let dec = root.appendingPathComponent("Iheltym 26"), good = Parser.verdict(shop + ["ФН 3000000001"]), bad = Parser.verdict(["Кафе Приклад", "ГОСТЬОВИЙ РАХУНОК"])

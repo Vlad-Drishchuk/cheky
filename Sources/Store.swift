@@ -454,7 +454,11 @@ final class Store: ObservableObject {
         learner.learnShop(keys: r.keys, header: r.header, name: it.supplier, dayFirst: swapped.map { !$0.dayFirst! } ?? hit?.dayFirst, purpose: it.purpose)
         learner.learnPurpose(kind: r.kind, keys: r.keys, text: it.purpose, edited: it.purposeEdited)
         let word = it.purpose.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !Share.isBank(it.scans.flatMap(\.rows)) { Share.shared.offer(keys: r.keys, name: it.supplier, purpose: word) }
+        if !Share.isBank(it.scans.flatMap(\.rows)) {
+            Share.shared.offer(keys: r.keys, name: it.supplier, purpose: word)
+            Share.shared.teach(.date, Learner.dateExample(r.dateHits, truth: date))
+            for p in it.parts { Share.shared.teach(.crop, Learner.cropExample(p.candidates, truth: p.quad)) }
+        }
         learner.learnDate(r.dateHits, truth: date)
         for p in it.parts where !p.cropEdited { learner.learnCrop(p.candidates, truth: p.quad) }
         learner.noteConfirmed()
